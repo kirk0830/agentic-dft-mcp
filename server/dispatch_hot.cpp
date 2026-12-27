@@ -25,6 +25,10 @@
 #include "adm/scf/linear_algebra.h"
 #include "adm/scf/rayleigh_ritz.h"
 
+#include "server/box_hpsi_rpc.h"
+#include "server/generic_ops_rpc.h"
+#include "server/point_stencil_rpc.h"
+#include "server/box_kernels.h"
 #include "server/field_io.h"
 
 // M2c：热点 op dispatch。契约、None 哨兵语义、状态码分带与**逐项校验镜像清单**见
@@ -267,7 +271,7 @@ bool parallel_operands(const CpuCalculationContext& context) noexcept {
 
 //: P>1 显式**输入**操作数：通用路径取回本 rank 段（失败时 reason 为可恢复拒绝文案）。
 std::optional<std::vector<std::uint8_t>>
-parallel_input_operand(const CpuCalculationContext& context, const ArrayBlock& block,
+parallel_input_operand(CpuCalculationContext& context, const ArrayBlock& block,
                        std::uint8_t dtype_code, std::span<const std::uint64_t> local_shape,
                        std::size_t local_elements, std::string_view what, std::string& reason) {
     return explicit_input_operand(context, block, dtype_code, local_shape, local_elements, what,
@@ -290,6 +294,7 @@ void dispatch_eigensolve(CpuCalculationContext& context, std::span<const FieldVa
     const std::uint64_t max_iterations = unsigned_of(fields[3], "EIGENSOLVE max_iterations");
     const std::uint64_t expansion = unsigned_of(fields[4], "EIGENSOLVE expansion");
     const std::uint64_t max_subspace = unsigned_of(fields[5], "EIGENSOLVE max_subspace");
+    const double residual_tolerance = real_of(fields[6], "EIGENSOLVE residual_tolerance");
     // K1：驻留就绪态 + ik 范围（包装内 assert 在 Release 失效 ⇒ 必须先挡住）。
     if (!context.eigensolve_ready() || !context.kb_ready()) {
         answer_status(OP_EIGENSOLVE, HOT_STATUS_NOT_READY,
@@ -323,27 +328,38 @@ void dispatch_eigensolve(CpuCalculationContext& context, std::span<const FieldVa
                       "EIGENSOLVE 的 tol 必须为正（Hartree）", reply_op, reply_payload);
         return;
     }
+    if (!(residual_tolerance > 0.0)) {
+        answer_status(OP_EIGENSOLVE, HOT_STATUS_BAD_REQUEST,
+                      "EIGENSOLVE 的 residual_tolerance 必须为正（Hartree）", reply_op,
+                      reply_payload);
+        return;
+    }
     if (max_iterations < 1) {
         answer_status(OP_EIGENSOLVE, HOT_STATUS_BAD_REQUEST,
                       "EIGENSOLVE 的 max_iterations 至少为 1", reply_op, reply_payload);
         return;
     }
-    // E5：converged 是 caller out（不驻留，Buffer<bool> 不可用）。
+    // E5：converged/residual_norms 是 caller out（不驻留，Buffer<bool> 不可用）。
     const std::size_t band = static_cast<std::size_t>(nband);
     std::unique_ptr<bool[]> converged(new bool[band]());
+    std::unique_ptr<double[]> residual_norms(new double[band]());
     std::size_t niter = 0;
     const DavidsonStatus status = context_eigensolve(
-        context, static_cast<std::size_t>(ik), band, tolerance,
+        context, static_cast<std::size_t>(ik), band, tolerance, residual_tolerance,
         static_cast<std::size_t>(max_iterations), static_cast<std::size_t>(expansion),
-        static_cast<std::size_t>(max_subspace), std::span<bool>(converged.get(), band), niter);
-    if (status != DavidsonStatus::OK) {
+        static_cast<std::size_t>(max_subspace), std::span<bool>(converged.get(), band),
+        std::span<double>(residual_norms.get(), band), niter);
+    if (status != DavidsonStatus::OK && status != DavidsonStatus::NOT_CONVERGED) {
         answer_kernel_status(OP_EIGENSOLVE, "EIGENSOLVE", status, reply_op, reply_payload);
         return;
     }
-    const std::array<FieldValue, 2> reply{
+    // OK 与 NOT_CONVERGED 都带回结果（核结果态：envelope status = 枚举值，带 reply 字段）。
+    const std::array<FieldValue, 3> reply{
         array_field(block_of<bool>(DTYPE_BOOL, {band}, converged.get(), band)),
-        uint64_field(static_cast<std::uint64_t>(niter))};
-    answer_result(OP_EIGENSOLVE, reply, reply_op, reply_payload);
+        uint64_field(static_cast<std::uint64_t>(niter)),
+        array_field(block_of<double>(DTYPE_FLOAT64, {band}, residual_norms.get(), band))};
+    reply_op = adm::reply_op(OP_EIGENSOLVE);
+    reply_payload = encode_reply(OP_EIGENSOLVE, static_cast<std::uint32_t>(status), reply, "");
 }
 
 // ---- 0x0201 HPSI -----------------------------------------------------------------------
@@ -1050,9 +1066,9 @@ void dispatch_stress_ewald(CpuCalculationContext& context, std::span<const Field
 // 通用路径（同 HPSI/GRID_TO_G 的输入方向）。
 
 //: per-channel 实空间场的**本 rank slab**（元素数 = width·slab_local；失败时 reason 可恢复文案）。
-std::optional<std::vector<double>>
-stress_slab_field(const CpuCalculationContext& context, const FieldValue& value, std::size_t width,
-                  std::string_view what, std::string& reason) {
+std::optional<std::vector<double>> stress_slab_field(CpuCalculationContext& context,
+                                                     const FieldValue& value, std::size_t width,
+                                                     std::string_view what, std::string& reason) {
     const std::size_t elements = width * slab_count(context);
     const ArrayBlock& block = array_of(value, what);
     if (parallel_operands(context)) {
@@ -1166,6 +1182,43 @@ void dispatch_kb_from_pwproj(CpuCalculationContext& context, std::span<const Fie
     answer_success(OP_KB_FROM_PWPROJ, reply_op, reply_payload);
 }
 
+// ---- 0x0218 PSINKR（wave-22/B2b：会话驻留惰性块 ensure，驻留侧 iFFT）----------------------
+
+void dispatch_psinkr(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                     std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    const std::uint64_t ik = unsigned_of(fields[0], "PSINKR ik");
+    const std::uint64_t iband = unsigned_of(fields[1], "PSINKR iband");
+    const std::uint64_t wfc_version = unsigned_of(fields[2], "PSINKR wfc_version");
+    if (!context.setup_done() || !context.eigensolve_ready()) {
+        answer_status(OP_PSINKR, HOT_STATUS_NOT_READY,
+                      "PSINKR 须在 SETUP + PREPARE_EIGENSOLVE 之后", reply_op, reply_payload);
+        return;
+    }
+    if (ik >= context.nk()) {
+        answer_status(OP_PSINKR, HOT_STATUS_BAD_REQUEST,
+                      "PSINKR 的 ik 越界（nk = " + std::to_string(context.nk()) + "）", reply_op,
+                      reply_payload);
+        return;
+    }
+    if (iband >= context.nband()) {
+        answer_status(OP_PSINKR, HOT_STATUS_BAD_REQUEST,
+                      "PSINKR 的 iband 越界（nband = " + std::to_string(context.nband()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    const std::uint64_t count = context.ensure_psinkr(static_cast<std::size_t>(ik),
+                                                      static_cast<std::size_t>(iband),
+                                                      wfc_version);
+    // wave-22/B6b-2：回复 = 累计 iFFT 计数 = ensure_psinkr/commit_psinkr iFFT（`count`）+
+    // 盒路径自行 iFFT（`box_fft_count`）。同 schema/同 U64 字段（不改 wire、不 bump VERSION）；
+    // 无盒 act 的会话 `box_fft_count` 恒 0 ⇒ 回复与 B2b 语义逐值不变。
+    std::array<FieldValue, 1> reply_fields{};
+    reply_fields[0].kind = FieldKind::U64;
+    reply_fields[0].integer = static_cast<std::int64_t>(count + context.box_fft_count());
+    reply_op = adm::reply_op(OP_PSINKR);
+    reply_payload = encode_reply(OP_PSINKR, 0, reply_fields, "");
+}
+
 // ---- 0x0300 FETCH_METADATA ------------------------------------------------------------
 
 void dispatch_fetch_metadata(CpuCalculationContext& context, std::uint32_t& reply_op,
@@ -1194,6 +1247,18 @@ void dispatch_fetch_metadata(CpuCalculationContext& context, std::uint32_t& repl
     ready_mask |= context.forces_ready() ? READY_FORCES : 0u;
     ready_mask |= context.stress_ready() ? READY_STRESS : 0u;
     ready_mask |= context.pwproj_ready() ? READY_PWPROJ : 0u;
+    ready_mask |= context.boxes_ready() ? READY_BOXES : 0u;
+    // wave-21/W5：球格点表的就绪位（纯追加位，schema 不变）。
+    ready_mask |= context.box_spherical_ready() ? READY_BOX_SPHERICAL : 0u;
+    // wave-22/B2a：S1/S2 盒缓存表就绪位（纯追加位，schema 不变）。
+    ready_mask |= context.box_cache_ready() ? READY_BOX_CACHE : 0u;
+    // wave-22/B2b：长程局域势 G 表 + psinkr 惰性块就绪位（纯追加位，schema 不变）。
+    ready_mask |= context.vloc_lr_ready() ? READY_VLOC_LR : 0u;
+    ready_mask |= context.psinkr_ready() ? READY_PSINKR : 0u;
+    // wave-22/B3：盒局域 FFT plan 缓存 / NUFFT 窗表就绪位（纯追加位，schema 不变）。
+    ready_mask |= context.box_fft_ready() ? READY_BOX_FFT : 0u;
+    ready_mask |= context.box_spectral_ready() ? READY_BOX_SPECTRAL : 0u;
+    ready_mask |= context.box_rank_ready() ? READY_BOX_RANK : 0u;
     const std::array<FieldValue, 15> reply{
         uint32_field(context.ngrid_x()), uint32_field(context.ngrid_y()),
         uint32_field(context.ngrid_z()), float64_field(context.volume()),
@@ -1221,7 +1286,7 @@ void dispatch_primitive_request(CpuCalculationContext& context, std::uint32_t re
     reply_payload.clear();
     switch (request_op) {
     case OP_EIGENSOLVE:
-        require_field_count(fields, 6, "EIGENSOLVE");
+        require_field_count(fields, 7, "EIGENSOLVE"); // 7 = + residual_tolerance（ADR-0083 D10）
         dispatch_eigensolve(context, fields, reply_op, reply_payload);
         return;
     case OP_HPSI:
@@ -1296,6 +1361,55 @@ void dispatch_primitive_request(CpuCalculationContext& context, std::uint32_t re
     case OP_KB_FROM_PWPROJ:
         require_field_count(fields, 1, "KB_FROM_PWPROJ");
         dispatch_kb_from_pwproj(context, fields, reply_op, reply_payload);
+        return;
+    // wave-22/B2b：psinkr 惰性 ensure（驻留侧 iFFT；等价于 `ensure_psinkr`）。
+    case OP_PSINKR:
+        require_field_count(fields, 3, "PSINKR");
+        dispatch_psinkr(context, fields, reply_op, reply_payload);
+        return;
+    // wave-22/B6a-1b：小盒策略 act 四 op（0x0214–0x0217）路由接回 `server/box_kernels.*`
+    // 协议骨架（字段数/请求校验/状态码在其内统一处理；集体守卫 case 见 `dispatch_control.cpp`）。
+    case OP_BOX_VLOC_SR:
+    case OP_BOX_VLOC_LR:
+    case OP_BOX_KB_UNIFORM:
+    case OP_BOX_KB_SPHERICAL:
+        dispatch_box_request(context, request_op, fields, reply_op, reply_payload);
+        return;
+    case OP_BOX_HPSI:
+        dispatch_box_hpsi(context, fields, reply_op, reply_payload);
+        return;
+    case OP_BOX_EIGENSOLVE:
+        dispatch_box_eigensolve(context, fields, reply_op, reply_payload);
+        return;
+    case OP_BOX_DOMAIN_STATS:
+        dispatch_box_domain_stats(context, fields, reply_op, reply_payload);
+        return;
+    case OP_BOX_ENERGY:
+        dispatch_box_energy(context, fields, reply_op, reply_payload);
+        return;
+    case OP_BOX_FORCES:
+        dispatch_box_forces(context, fields, reply_op, reply_payload);
+        return;
+    case OP_BOX_STRESS:
+        dispatch_box_stress(context, fields, reply_op, reply_payload);
+        return;
+    case OP_QUADRATIC_CONTRACT:
+        dispatch_quadratic_contract(context, fields, reply_op, reply_payload);
+        return;
+    case OP_FIELD_FORM_FACTOR:
+        dispatch_field_form_factor(context, fields, reply_op, reply_payload);
+        return;
+    case OP_POINT_STENCIL_STORE:
+        dispatch_stencil_store(context, fields, reply_op, reply_payload);
+        return;
+    case OP_POINT_STENCIL_GATHER:
+        dispatch_stencil_gather(context, fields, reply_op, reply_payload);
+        return;
+    case OP_POINT_STENCIL_SCATTER:
+        dispatch_stencil_scatter(context, fields, reply_op, reply_payload);
+        return;
+    case OP_RADIAL_BASIS_TABLE:
+        dispatch_radial_basis(context, fields, reply_op, reply_payload);
         return;
     default:
         reject("dispatch_primitive_request 未登记 op 0x" + std::to_string(request_op));

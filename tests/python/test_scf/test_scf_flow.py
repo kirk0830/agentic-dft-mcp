@@ -6,7 +6,9 @@
 import numpy as np
 import pytest
 
-from adm.scf import calc_spherical_bessel
+from adm.scf import calc_spherical_bessel, run
+
+from .conftest import si_input
 
 
 # --------------------------------------------------------------------------- SCF 流程
@@ -23,7 +25,7 @@ def test_si_scf_charge_and_energy_assembly(si_scf):
     assert si_scf["occupation"].tolist() == [2.0, 2.0, 2.0, 2.0]
     # 返回契约（ADR-0023/0025，wave-4/06 **有意变更**）：生产策略（矩阵自由）只给最低 ``nband``
     # 个本征对，σ = 0 的 nband 自动策略 = ``N_e/2``；全谱（``ng``）只在显式 ``DENSE`` 降级/
-    # golden 路径返回（矩阵自由对稠密的物理一致性见 test_run_scf_matrixfree.py）。
+    # golden 路径返回（矩阵自由对稠密的物理一致性见 test_run_matrixfree.py）。
     assert si_scf["evals"].size == int(si_scf["n_electrons"] // 2) == 4
     assert si_scf["evals"].size < si_scf["pws"]["ng"]
 
@@ -52,6 +54,27 @@ def test_si_scf_charge_and_energy_assembly(si_scf):
     # 动能/电子：实测 0.51 Ha/e
     kinetic_per_electron = terms["kinetic"] / si_scf["n_electrons"]
     assert 0.5 < kinetic_per_electron < 1.5
+
+
+def test_linear_overrelaxation_still_triggers_divergence_early_stop():
+    """真发散仍被发散早停捉住（N3a2 F1 零起点豁免的反向门，ADR-0082 D13）。
+
+    零起点通道（首步残差 ≤ tol_drho）不参与 ratio 后，**起点是真实非自洽残差的通道**必须照旧
+    被捉：Si 金刚石 LDA 线性混合取超松弛 ``mix_alpha=2.2`` ⇒ 残差单调放大到 10× 首步
+    （实测 6 代，首步 3.359e-2 → 收敛门报告 4.06e-1），``converged=False`` 且诊断给出
+    ``reason="divergence"`` / ``channel="rho"`` / ``reference_drho=首步残差``。
+    """
+    out = run(si_input(), max_iter=40, tol_drho=1e-8, tol_energy=1e-8,
+              mix_method="linear", mix_alpha=2.2, use_symmetry=False)
+    diagnostics = out["convergence_diagnostics"]
+    early_stop = diagnostics["early_stop"]
+    drho = out["drho_history"]
+    assert out["converged"] is False
+    assert early_stop is not None and early_stop["reason"] == "divergence"
+    assert early_stop["channel"] == "rho"
+    assert early_stop["drho"] > 10.0 * drho[0] > 0.0
+    assert early_stop["reference_drho"] == pytest.approx(drho[0], rel=1e-15)
+    assert out["n_iterations"] < 40  # 早停生效（不是撞 max_iter）
 
 
 def test_calc_spherical_bessel_limits():

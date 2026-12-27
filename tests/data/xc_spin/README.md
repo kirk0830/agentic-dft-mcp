@@ -2,7 +2,7 @@
 
 本目录数据由 `tools/gen_xc_spin_golden.py` 生成，供 `tests/xc_spin_test.cpp`
 （`calc_exc_vxc_spin` 的 golden/锚点/校验用例）对照。被测对象是 `include/adm/scf/potential.h`
-的 `calc_exc_vxc_spin`（C++ 直调 libxc 5.2.3，`nspin = 2`、rho/vrho 按格点交错），验收见任务卡
+的 `calc_exc_vxc_spin`（C++ 直调 libxc 7.2.1，`nspin = 2`、rho/vrho 按格点交错），验收见任务卡
 `docs/tasks/backlog/BL-spin-01.md`。
 
 ## 来源（provenance）
@@ -10,8 +10,10 @@
 - 生成脚本：`tools/gen_xc_spin_golden.py`（本仓库），`reference` 恒为
   `python_calc_exc_vxc_lda_spin`。
 - 参考实现：`python/adm/scf/potential.py::calc_exc_vxc_lda_spin`（ctypes 包**同一个**
-  `libxc.so.9` 5.2.3，ADR-0031：`XC_LDA_X=1` + `XC_LDA_C_PZ=9`，`nspin = XC_POLARIZED = 2`）。
+  `libxc.so.15` 7.2.1，ADR-0031：`XC_LDA_X=1` + `XC_LDA_C_PZ=9`，`nspin = XC_POLARIZED = 2`）。
   故这是「Python libxc nspin=2 == C++ libxc nspin=2」的同源硬门，不引入版本差。
+  版本锚 = ADR-0082 D8（全仓 5.2.3→7.2.1）；7.2.1 在 **ζ=±1 空通道** 上比 5.2.3 漂 ~1e-7
+  （GB-X2 实测，唯一显著版本项），故全套基准已按 7.2.1 重生成。
 - 总密度**不重新生成**：直接读 `tests/data/xc/<case>_p<P>.txt`（wave-3/05 硬编码 PZ 基准）
   的同一份逐 rank ρ slab（读前校验 `reference python_calc_exc_vxc_lda_pz`）。
 - 生成命令（仓库根目录；串行、不需要 mpi4py）：
@@ -62,9 +64,9 @@ vxc_down <npt_loc> <double> ...            # ∂(ρε)/∂ρ_down（Hartree）
 
 ## 容差
 
-判据 `max|Δ| / max(1, max|期望|) <= 1e-15`（`LIBXC_GOLDEN_TOL`）：两端调同一个
-`libxc.so.9` 5.2.3，逐点求值顺序相同，实测**逐位相同**；留 1e-15 只为不把 future libxc 的
-求值顺序变动钉成测试失败。
+判据 `max|Δ| / max(1, max|期望|) <= 1e-13`（`LIBXC_GOLDEN_TOL`）：本机两端调同一个
+`libxc.so.15` 7.2.1 二进制，实测**逐位相同**；1e-13 是为吸收 CI 跨构建（另一份 7.2.1 源码
+构建的 libm 差，ADR-0051 D5），仍远小于用错泛函/错布局的 O(1e-2..1e0) 偏离。
 
 真空点（`ρ_up + ρ_down <= 1e-14`）的 `exc` / `vxc_up` / `vxc_down` 必须**精确**为 0：这是掩码
 分支语义，不是近似。超差先怀疑交错排布（分块当交错）、nspin、泛函 id、总密度归一或掩码判据，

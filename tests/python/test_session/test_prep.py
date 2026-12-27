@@ -12,7 +12,7 @@
   ``tests/python/test_kpoints.py``），倒格矢取自 :func:`enumerate_planewaves` 的 ``reciprocal``；
 - ``generate_gbas_k`` ↔ ``enumerate_planewaves`` + ``enumerate_planewaves_at_k``，并交叉核对
   **C++ 驻留布局**（``session.map_wave(ik).ngmax``）——同一球的独立实现侧；
-- ``estimate_nbands`` ↔ ``run_scf._setup`` 的三个私有带数函数（只读 import，run_scf 零改）；
+- ``estimate_nbands`` ↔ ``driver._setup`` 的三个私有带数函数（只读 import，run 零改）；
 - ``calc_vnn`` ↔ :func:`adm.scf.ewald.calc_ewald_energy`（Madelung 常数锚点见
   ``tests/python/test_ewald.py``）。
 
@@ -23,18 +23,21 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pytest
 
 from adm.io import read_upf as read_upf_kernel
 from adm.scf import enumerate_kpoints, enumerate_planewaves, enumerate_planewaves_at_k
-from adm.scf.ewald import calc_ewald_energy
-from adm.scf.run_scf._setup import (
+from adm.scf.ewald import _select_alpha, calc_ewald_energy
+from adm.scf.driver._setup import (
     DEFAULT_NBAND_SMEARING_FACTOR,
     _calc_number_of_bands,
     _check_number_of_bands,
     _check_occupied_bands,
 )
+from adm.scf.stress_analytic import ewald_reference
 from adm.session import (
     calc_vnn,
     estimate_nbands,
@@ -54,7 +57,7 @@ from si_fixtures import (
 #: Si 金刚石 2×2×2 MP 网格（与 ``tests/python/test_kpoints.py`` 的 E(V) 用例同网格）。
 MP_DIVISIONS = (2, 2, 2)
 
-#: 电荷密度截断：模守恒赝势 ``ecutrho = 4×ecutwfc``（与 ``run_scf._setup._setup_ewald`` 同口径）。
+#: 电荷密度截断：模守恒赝势 ``ecutrho = 4×ecutwfc``（与 ``driver._setup._setup_ewald`` 同口径）。
 SI_CUTOFF_RHO_HARTREE = 4.0 * SI_CUTOFF_HARTREE
 
 
@@ -197,6 +200,71 @@ def test_make_mp_kmesh_validates_cell_and_shift() -> None:
         make_mp_kmesh(np.zeros((3, 3)), MP_DIVISIONS)
 
 
+def test_make_mp_kmesh_symmetry_reduction_default_false_and_true_ir_k() -> None:
+    """D6：``symmetry_reduction`` 缺省 False 逐位保完整 MP 5 键；True 出 ir-k 9 键（消费 calc_ir_kpoints）。"""
+    pytest.importorskip("spglib")
+    from adm.scf.symmetry import calc_ir_kpoints as ir_k_points, calc_symmetry_ops
+
+    full, metadata = make_mp_kmesh(SI_CELL_BOHR, (3, 3, 3))
+    assert set(full) == {"kmesh", "nk", "k_fractional", "k_cart", "weights"}
+    assert metadata["diagnostics"]["symmetry_reduction"] is False
+    explicit_off, off_metadata = make_mp_kmesh(SI_CELL_BOHR, (3, 3, 3), symmetry_reduction=False)
+    assert off_metadata == metadata
+    reciprocal = 2.0 * np.pi * np.linalg.inv(SI_CELL_BOHR).T
+    kernel = enumerate_kpoints((3, 3, 3), reciprocal)
+    for key in ("k_fractional", "k_cart", "weights"):
+        assert np.array_equal(full[key], kernel[key]), key
+        assert np.array_equal(explicit_off[key], kernel[key]), key
+
+    ops = calc_symmetry_ops(SI_CELL_BOHR, SI_POSITIONS_BOHR, ["Si", "Si"])
+    ir, ir_metadata = make_mp_kmesh(
+        SI_CELL_BOHR, (3, 3, 3), symmetry_reduction=True, symmetry_ops=ops
+    )
+    expected = ir_k_points((3, 3, 3), reciprocal, ops)
+    assert set(ir) == {
+        "kmesh",
+        "nk",
+        "nk_full",
+        "k_fractional",
+        "k_cart",
+        "weights",
+        "orbit_sizes",
+        "mapping",
+        "n_ops_used",
+    }
+    assert ir["nk"] == 4 and ir["nk_full"] == 27
+    for key in ("k_fractional", "k_cart", "weights", "orbit_sizes", "mapping"):
+        assert np.array_equal(ir[key], expected[key]), key
+    assert float(np.sum(ir["weights"])) == pytest.approx(1.0, abs=1e-14)
+    _meta_keys(ir_metadata)
+    assert set(ir_metadata["format"]) == set(ir), "9 键逐键自描述（D9）"
+    diagnostics = ir_metadata["diagnostics"]
+    assert diagnostics["symmetry_reduction"] is True
+    assert diagnostics["nk"] == 4 and diagnostics["nk_full"] == 27
+    assert diagnostics["n_ops_used"] == int(expected["n_ops_used"])
+    assert diagnostics["reduction_factor"] == 6
+    assert "非逐位" in diagnostics["trajectory_note"]
+
+    # 分支闭合：True 缺 ops / False 给 ops / True 非零 shift 一律显式 ValueError（不静默忽略）。
+    with pytest.raises(ValueError):
+        make_mp_kmesh(SI_CELL_BOHR, (3, 3, 3), symmetry_reduction=True)
+    with pytest.raises(ValueError):
+        make_mp_kmesh(SI_CELL_BOHR, (3, 3, 3), symmetry_ops=ops)
+    with pytest.raises(ValueError):
+        make_mp_kmesh(
+            SI_CELL_BOHR,
+            (3, 3, 3),
+            shift=(1.0, 0.0, 0.0),
+            symmetry_reduction=True,
+            symmetry_ops=ops,
+        )
+    zero_shift, _ = make_mp_kmesh(
+        SI_CELL_BOHR, (3, 3, 3), shift=(0.0, 0.0, 0.0), symmetry_reduction=True, symmetry_ops=ops
+    )
+    for key in ("k_fractional", "k_cart", "weights", "mapping"):
+        assert np.array_equal(zero_shift[key], ir[key]), key
+
+
 def test_generate_gbas_k_matches_kernel_bitwise() -> None:
     kmesh, _ = make_mp_kmesh(SI_CELL_BOHR, MP_DIVISIONS)
     gbas, metadata = generate_gbas_k(SI_CELL_BOHR, SI_CUTOFF_HARTREE, kmesh["k_cart"])
@@ -248,7 +316,7 @@ def test_generate_gbas_k_rejects_empty_k_list() -> None:
         generate_gbas_k(SI_CELL_BOHR, SI_CUTOFF_HARTREE, np.zeros((0, 3)))
 
 
-def test_estimate_nbands_matches_run_scf_policy_bitwise() -> None:
+def test_estimate_nbands_matches_run_policy_bitwise() -> None:
     kmesh, _ = make_mp_kmesh(SI_CELL_BOHR, MP_DIVISIONS)
     gbas, _ = generate_gbas_k(SI_CELL_BOHR, SI_CUTOFF_HARTREE, kmesh["k_cart"])
     spheres = [{"ng": int(basis["ng"])} for basis in gbas["k_bases"]]
@@ -325,6 +393,24 @@ def test_calc_vnn_matches_ewald_kernel_bitwise() -> None:
     assert metadata["diagnostics"]["natom"] == len(charges)
     assert metadata["diagnostics"]["charge_total"] == pytest.approx(8.0)
     assert metadata["diagnostics"]["alpha_source"] == "kernel_auto"
+    # kernel_auto 路回显解析实值（非 None）：规则值 = _select_alpha(ΣZ, √(2·cutoff_rho))；
+    # 与核内 ewald.py 的实参同式，不是装配层另起一套规则。
+    expected_alpha = _select_alpha(
+        float(np.sum(charges)), math.sqrt(2.0 * float(SI_CUTOFF_RHO_HARTREE))
+    )
+    assert metadata["diagnostics"]["alpha"] == expected_alpha
+    # 独立交叉钉：应力侧独立装配（ewald_reference 的 alpha=None 自动路）须给出同一实值，
+    # 防止装配层复算与核内规则漂移。
+    volume = float(abs(np.linalg.det(np.asarray(SI_CELL_BOHR, dtype=np.float64))))
+    cross = ewald_reference(
+        SI_CELL_BOHR,
+        SI_POSITIONS_BOHR,
+        charges,
+        SI_CUTOFF_RHO_HARTREE,
+        volume,
+        alpha=None,
+    )
+    assert metadata["diagnostics"]["alpha"] == cross["alpha"]
 
     explicit, explicit_meta = calc_vnn(
         SI_CELL_BOHR, SI_POSITIONS_BOHR, charges, SI_CUTOFF_RHO_HARTREE, alpha=1.0

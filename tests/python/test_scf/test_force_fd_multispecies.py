@@ -4,7 +4,7 @@
 拆模块只为暴露模块级并行（``-n N --dist loadscope`` 下力 FD 与应力 FD 落到不同 worker，
 降低 critical path），物理判据与期望值**完全未改**。
 
-守卫移除后 ``run_scf`` 首次跑通异核 H+Si，并用**独立锚点**证明物理正确：
+守卫移除后 ``run`` 首次跑通异核 H+Si，并用**独立锚点**证明物理正确：
 
 - 电荷中性：``charge == n_electrons == ΣZ = 1 + 4 = 5``；
 - **ΣF≈0**：平移不变 ⇒ ``|Σ_a F_a| < 1e-6`` Hartree/Bohr（跨物种 Ewald 全局耦合〔决策9〕+ KB +
@@ -40,7 +40,7 @@ from adm.scf import (  # noqa: E402
     BOHR_PER_ANGSTROM,
     calc_forces,
     calc_force_ewald,
-    run_scf,
+    run,
 )
 from adm.validation import (  # noqa: E402
     EV_PER_HARTREE_BOHR,
@@ -104,7 +104,7 @@ def _swap_species_index(*args: Any, **kwargs: Any) -> np.ndarray:
 
 @pytest.fixture(scope="module")
 def hsi_scf() -> dict:
-    return run_scf(_hsi_config(HSI_PP_PATH), **hsi_scf_options())
+    return run(_hsi_config(HSI_PP_PATH), **hsi_scf_options())
 
 
 @pytest.fixture(scope="module")
@@ -237,7 +237,7 @@ def test_swapped_index_fails(shifted_config: dict) -> None:
 
 def test_nspecies1_single_runs() -> None:
     """守卫只影响多物种：``nspecies==1`` 在移除后仍正常跑通（逐位门见 test_pp_species_bag）。"""
-    result = run_scf(si_input(), max_iter=200)
+    result = run(si_input(), max_iter=200)
     assert result["converged"] is True
     assert result["n_electrons"] == pytest.approx(8.0, abs=1e-12)
     assert result["charge"] == pytest.approx(8.0, abs=1e-8)

@@ -1,5 +1,5 @@
 -- Lmod modulefile: adm（agentic-dft-mcp）的 C++ 依赖栈。
--- ADR-0051 D1/D7：依赖 = 专用 conda env `adm-deps`（conda-forge TUNA 预编译 + libxc 5.2.3
+-- ADR-0051 D1/D7：依赖 = 专用 conda env `adm-deps`（conda-forge TUNA 预编译 + libxc 7.2.1
 -- 源码构建进同一前缀），与系统/apt 及 Python env（abk-py/abk-gpu）隔离。建立脚本：
 -- tools/setup_deps_env.sh。布局是 conda 扁平前缀：<env>/{bin,include,lib,lib/pkgconfig}。
 -- 少量构建工具（cmake/ninja/clang-format/clang-tidy）不在依赖 env 内，仍由用户空间的
@@ -10,14 +10,14 @@ local env_root = "/home/huangyike/data/micromamba/envs/adm-deps"
 -- 运行时依赖由上面的 conda env adm-deps 提供。
 local tool_prefix = "/home/huangyike/soft/abk-deps/usr"
 
-whatis("adm（agentic-dft-mcp）C++ 依赖栈：conda env adm-deps（FFTW/OpenBLAS+LAPACK/OpenMPI/Eigen/GTest/msgpack-cxx + 源码构建 libxc 5.2.3）")
+whatis("adm（agentic-dft-mcp）C++ 依赖栈：conda env adm-deps（FFTW/OpenBLAS+LAPACK/OpenMPI/Eigen/GTest/msgpack-cxx + 源码构建 libxc 7.2.1）")
 whatis("前缀: " .. env_root)
 
 help([[
 adm（agentic-dft-mcp）的 C++ 依赖栈（ADR-0051 hybrid 依赖获取 / ADR-0006 国内镜像）。
 
   module load adm        -- 激活 adm-deps（FFTW 3.3.10 / OpenBLAS 0.3.26 / OpenMPI 4.1.6 /
-                             Eigen 3.4.0 / GTest 1.14.0 / msgpack-cxx 6.1.0 / libxc 5.2.3）
+                             Eigen 3.4.0 / GTest 1.14.0 / msgpack-cxx 6.1.0 / libxc 7.2.1）
   module unload adm      -- 撤销全部环境改动
 
 激活后 cmake configure 会设 ADM_DEPS_ROOT 与 CMAKE_PREFIX_PATH（ADR-0049 D2 排他搜索闸门），

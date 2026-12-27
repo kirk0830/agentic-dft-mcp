@@ -2,8 +2,8 @@
 
 定位（ADR-0042 D6 + F-ORCH）：这三个 tool 是 agent 的**捷径与证据来源**，不是产品主路径。
 
-- :func:`run_scf_to_convergence` 包装 :func:`adm.session.reference_scf`（冻结的参考环，与
-  ``run_scf`` 逐位同源）；agent 想自己控每轮粒度时就不调它，改逐原语编排——两条路产出可比。
+- :func:`run_to_convergence` 包装 :func:`adm.session.reference_scf`（冻结的参考环，与
+  ``run`` 逐位同源）；agent 想自己控每轮粒度时就不调它，改逐原语编排——两条路产出可比。
 - :func:`validate_forces_fd` / :func:`validate_stress_fd` 是全 SCF 能量差分的**对拍证据**：它们回
   harness 自己的 ``to_metadata()``（验证记录的既定形状，与驻留场 metadata 不同族，agent 看
   ``quantity`` 即可分辨）。
@@ -21,16 +21,17 @@ from adm.scf.davidson import (
     DEFAULT_ENERGY_TOLERANCE,
     DEFAULT_EXPANSION_FACTOR,
     DEFAULT_MAX_ITERATIONS,
+    DEFAULT_RESIDUAL_TOLERANCE,
 )
 from adm.scf.input import prepare_input
-from adm.scf.run_scf._setup import DEFAULT_NBAND_SMEARING_FACTOR
+from adm.scf.driver._setup import DEFAULT_NBAND_SMEARING_FACTOR
 from adm.session import reference_scf
 from adm.validation import validate_forces_fd as force_harness
 from adm.validation import validate_stress_fd as stress_harness
 
 from ._wiring import materialise, session_of, tool_meta, wired
 
-__all__ = ["run_scf_to_convergence", "validate_forces_fd", "validate_stress_fd"]
+__all__ = ["run_to_convergence", "validate_forces_fd", "validate_stress_fd"]
 
 
 def _materialise_stress_state(session: object, session_id: str, result: dict) -> dict | None:
@@ -91,7 +92,7 @@ def _materialise_stress_state(session: object, session_id: str, result: dict) ->
         else:
             channels_occupation = [[values] for values in occupations]
     else:
-        # 单 k（``kmesh`` 全 1）的 ``occupation`` 是一维数组（``run_scf`` 契约），先包成 per-k 列表。
+        # 单 k（``kmesh`` 全 1）的 ``occupation`` 是一维数组（``run`` 契约），先包成 per-k 列表。
         per_k = occupations if isinstance(occupations, (list, tuple)) else [occupations]
         channels_occupation = [list(per_k)]
     handles["occupations"] = [
@@ -105,7 +106,7 @@ def _materialise_stress_state(session: object, session_id: str, result: dict) ->
 
 
 @wired
-def run_scf_to_convergence(
+def run_to_convergence(
     session_id: str,
     config: dict | None = None,
     max_iter: int = 100,
@@ -119,6 +120,7 @@ def run_scf_to_convergence(
     smearing_method: str = "fermi-dirac",
     nband: int | None = None,
     energy_tolerance: float = DEFAULT_ENERGY_TOLERANCE,
+    residual_tolerance: float = DEFAULT_RESIDUAL_TOLERANCE,
     max_eigen_iterations: int = DEFAULT_MAX_ITERATIONS,
     expansion_factor: int = DEFAULT_EXPANSION_FACTOR,
     nband_smearing_factor: float = DEFAULT_NBAND_SMEARING_FACTOR,
@@ -139,6 +141,7 @@ def run_scf_to_convergence(
         smearing_sigma=float(smearing_sigma),
         smearing_method=str(smearing_method),
         energy_tolerance=float(energy_tolerance),
+        residual_tolerance=float(residual_tolerance),
         max_eigen_iterations=int(max_eigen_iterations),
         expansion_factor=int(expansion_factor),
         nband=nband,
@@ -146,7 +149,7 @@ def run_scf_to_convergence(
     )
     stress_state = _materialise_stress_state(session, session_id, result)
     record = tool_meta(
-        "run_scf_to_convergence",
+        "run_to_convergence",
         reference_scf,
         session,
         session_id,
@@ -173,6 +176,8 @@ def run_scf_to_convergence(
         diagnostics={
             "nspin": int(result["config"].get("nspin", 1)),
             "xc": str(result["config"].get("xc", "lda_pz")),
+            "eigen": (result.get("convergence_diagnostics") or {}).get("eigen"),
+            "residual_tolerance": float(residual_tolerance),
         },
         actions=("calc_stress", "validate_forces_fd", "session_status"),
     )

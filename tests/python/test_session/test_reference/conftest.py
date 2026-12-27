@@ -1,6 +1,6 @@
 """T5b 参考 SCF 环测试包共享夹具 / oracle 对照 helper（G2-G5）。
 
-本文件只承载：体系输入构造（Si Γ / Si 2×2×2 / SiC / σ>0）、``run_scf`` oracle 与
+本文件只承载：体系输入构造（Si Γ / Si 2×2×2 / SiC / σ>0）、``run`` oracle 与
 ``reference_scf`` 的 package-scope 结果、以及"收敛量对 oracle"的统一断言 helper。断言本体在
 各 test 模块。
 
@@ -21,7 +21,7 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 if str(REPO_ROOT / "python") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from adm.scf import run_scf  # noqa: E402
+from adm.scf import run  # noqa: E402
 from adm.scf.input import prepare_input  # noqa: E402
 from adm.session import Session, reference_scf  # noqa: E402
 from test_scf.conftest import (  # noqa: E402  (Si 体系常量 / 输入构造)
@@ -37,7 +37,7 @@ from test_scf.conftest import (  # noqa: E402  (Si 体系常量 / 输入构造)
 #: 参考环对 oracle 的收敛量判据 = ``ORACLE_TOL + ORACLE_RTOL·|oracle|``（house norm，ADR-0050 A1.1①）。
 #:
 #: 为什么不是单一绝对界（ADR-0050 A1.1①「对消主导量用相对容差」）：参考环（C++ 驻留会话）与
-#: ``run_scf``（纯 Python）是**两次独立的 SCF**，各自只保证收敛到 ``SCF_KWARGS`` 的收敛门内
+#: ``run``（纯 Python）是**两次独立的 SCF**，各自只保证收敛到 ``SCF_KWARGS`` 的收敛门内
 #: （``tol_drho``/``tol_energy`` = ``1e-8``）⇒ 两者之差天然是**收敛残差的量级**，与能量/密度绝对值
 #: 一同被对消放大。旧判据把 ``1e-8`` 当绝对界，恰与收敛门同量级（余量 1×），跨编译器求和序一变
 #: （CI noble GCC 13.3 + 另一份 libxc）就红（实测 ``-0.4693626985231363`` vs ``-0.469362716493079``
@@ -66,8 +66,9 @@ ORACLE_RTOL = 1e-6
 #: 差可达数倍收敛门（与 mpi 轨实测同值同因）。只经 ``atol_overrides`` 作用于 forces，
 #: 全局 ORACLE_TOL 与其他量（含 n_electrons/charge 物理不变量）不变。
 THREADING_FORCES_ATOL = 6e-8
-#: 常规 SCF 收敛门（与 ``run_scf`` 缺省一致）。
+#: 常规 SCF 收敛门（与 ``run`` 缺省一致）。
 SCF_KWARGS = {"max_iter": 200, "tol_drho": 1e-8, "tol_energy": 1e-8}
+
 
 #: zincblende SiC（异核多物种：ΣZ = 4 + 4 = 8，偶电子闭壳层）。
 C_PP_PATH = DATA_DIR / "C.LDA.UPF"
@@ -105,7 +106,7 @@ def multik_input() -> dict:
 
 
 def per_k_values(values) -> list[np.ndarray]:
-    """把 ``run_scf`` 的 ``evals``/``occupation`` 规整成"逐 k 一维数组"的 list。"""
+    """把 ``run`` 的 ``evals``/``occupation`` 规整成"逐 k 一维数组"的 list。"""
     if isinstance(values, (list, tuple)):
         return [np.asarray(item, dtype=np.float64) for item in values]
     return [np.asarray(values, dtype=np.float64)]
@@ -180,7 +181,13 @@ def assert_matches_oracle(reference: dict, oracle: dict, *, atol: float = ORACLE
 
 
 def run_reference(data: dict, **kwargs) -> dict:
-    """新建 session 跑一次参考环，跑完 ``clean()``（返回值是 caller-owned plain dict）。"""
+    """新建 session 跑一次参考环，跑完 ``clean()``（返回值是 caller-owned plain dict）。
+
+    两侧**一律走缺省残差门**（``DEFAULT_RESIDUAL_TOLERANCE`` = 1e-5 Ha，ADR-0083 D10）：
+    ADR-0083 D13 后精度由 |Δε| 门（缺省 1e-10）自第二轮驱动，warm-start 猜首轮不判收敛 ⇒ 缺省
+    tolR=1e-5 即保住跨轨/精度门（实测两轨差仍在 ``ORACLE_TOL``/forces ``6e-8`` 内），故**不再**
+    需要 per-fixture 紧残差注入（统一缺省；DB-C1-R 的 1e-10 注入随 D13 撤销）。
+    """
     session = Session()
     try:
         return reference_scf(session, prepare_input(data), **kwargs)
@@ -188,10 +195,16 @@ def run_reference(data: dict, **kwargs) -> dict:
         session.clean()
 
 
+#: ``run`` oracle 一律显式 ``use_symmetry=False``：``reference_scf``（Session 驻留链）没有对称
+#: 约化路径，按全 MP 网格 k 序；wave-26 S1 翻转 driver 默认后，不显式关会让 oracle 走 ir-k
+#: 与参考环形状/轨迹不一致（Γ-only 也差 ~2.6e-8 > ORACLE_TOL）。
+ORACLE_RUN_KWARGS = {"use_symmetry": False}
+
+
 @pytest.fixture(scope="package")
 def si_oracle() -> dict:
-    """Si 金刚石 Γ-only 的 ``run_scf`` oracle。"""
-    return run_scf(si_input(), **SCF_KWARGS)
+    """Si 金刚石 Γ-only 的 ``run`` oracle（全网格，显式关对称）。"""
+    return run(si_input(), **SCF_KWARGS, **ORACLE_RUN_KWARGS)
 
 
 @pytest.fixture(scope="package")
@@ -202,7 +215,7 @@ def si_reference() -> dict:
 
 @pytest.fixture(scope="package")
 def multik_oracle() -> dict:
-    return run_scf(multik_input(), **SCF_KWARGS)
+    return run(multik_input(), **SCF_KWARGS, **ORACLE_RUN_KWARGS)
 
 
 @pytest.fixture(scope="package")
@@ -212,7 +225,7 @@ def multik_reference() -> dict:
 
 @pytest.fixture(scope="package")
 def sic_oracle() -> dict:
-    return run_scf(sic_input(), **SIC_SCF_KWARGS)
+    return run(sic_input(), **SIC_SCF_KWARGS, **ORACLE_RUN_KWARGS)
 
 
 @pytest.fixture(scope="package")
@@ -222,7 +235,7 @@ def sic_reference() -> dict:
 
 @pytest.fixture(scope="package")
 def sigma_oracle() -> dict:
-    return run_scf(si_input(), **SCF_KWARGS, smearing_sigma=SMEARING_SIGMA)
+    return run(si_input(), **SCF_KWARGS, smearing_sigma=SMEARING_SIGMA, **ORACLE_RUN_KWARGS)
 
 
 @pytest.fixture(scope="package")

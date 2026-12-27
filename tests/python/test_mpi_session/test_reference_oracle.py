@@ -1,8 +1,8 @@
-"""M3b 验收门：MpiSession 上的参考环对 ``run_scf`` oracle（P1/2/4）+ P=1 全链对照。
+"""M3b 验收门：MpiSession 上的参考环对 ``run`` oracle（P1/2/4）+ P=1 全链对照。
 
 对应卡面两条门：
 
-- 「MpiSession ``reference_scf`` vs ``run_scf`` oracle **紧 tol ≤1e-8** P1/2/4」（Si Γ-only /
+- 「MpiSession ``reference_scf`` vs ``run`` oracle **紧 tol ≤1e-8** P1/2/4」（Si Γ-only /
   Si 2×2×2 多 k / SiC 异核多物种 / σ>0 Fermi-Dirac 展宽），输入构造与收敛门全部复用 T5b 夹具；
 - 「**P=1 MPI vs threads 全链逐位 maxabs==0**」的实测边界：不含 Davidson 迭代的路径逐位相同
   （``test_layout_bridge`` 已钉），``eigensolve`` 的核在 client 进程与 server 进程之间有
@@ -10,7 +10,7 @@
   对照，单发 ``eigensolve`` 的差单独在 ``test_p1_eigensolve_kernel_parity`` 里量化并按
   1e-10 上界钉住（比 SCF 门紧两个数量级）。
 
-本模块不重造物理：MPI 侧的 ``reference_scf`` 是生产参考环，oracle 是 ``run_scf``。
+本模块不重造物理：MPI 侧的 ``reference_scf`` 是生产参考环，oracle 是 ``run``。
 """
 
 from __future__ import annotations
@@ -75,10 +75,10 @@ def test_p1_eigensolve_kernel_parity() -> None:
         prepare_si_session(threads)
         prepare_si_session(mpi)
         max_subspace = int(mpi.map_wave(0).ngmax)
-        threads_status, threads_converged, _ = threads.eigensolve(
+        threads_status, threads_converged, _, threads_residual = threads.eigensolve(
             0, SI_NBAND, EIGENSOLVE_TOL, EIGENSOLVE_MAX_ITER, EIGENSOLVE_EXPANSION, max_subspace
         )
-        mpi_status, mpi_converged, _ = mpi.eigensolve(
+        mpi_status, mpi_converged, _, mpi_residual = mpi.eigensolve(
             0, SI_NBAND, EIGENSOLVE_TOL, EIGENSOLVE_MAX_ITER, EIGENSOLVE_EXPANSION, max_subspace
         )
         assert np.array_equal(mpi_converged, threads_converged)

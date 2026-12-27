@@ -1,7 +1,7 @@
-# 打包声明（v0.1.0）：包名 `adm`（ADR-0043 D1 改名落地；ADR-0042 D8 的 `abk` 打包声明已成历史）。
+# 打包声明（v0.1.3）：包名 `adm`（ADR-0043 D1 改名落地；ADR-0042 D8 的 `abk` 打包声明已成历史）。
 #
 # 产品入口只有一条：`agentic-dft-mcp` 控制台脚本 = MCP server 的 stdio 启动器
-# （`adm.mcp.server:main`，54 个 SCF 原语 tool）。`run_scf` 是冻结 oracle，不是入口。
+# （`adm.mcp.server:main`，85 个 SCF 原语 tool）。`run` 是冻结 oracle，不是入口。
 #
 # **C++ 绑定先构建再装包**：`adm._core`（pybind11 扩展）由 CMake 构建到源码树
 # `python/adm/_core*.so`，本文件不改这一点——现环境约定是
@@ -19,7 +19,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "adm"
-version = "0.1.0"
+version = "0.1.3"
 description = "agentic-dft-mcp: 周期性 DFT 核心库（agent-as-engine 的 MCP 原语 server）"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -30,8 +30,9 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Chemistry",
   "Topic :: Scientific/Engineering :: Physics",
 ]
-# 数值面硬依赖：numpy（编排 + 参考核）+ scipy（费米能求根 brentq + 径向样条 CubicSpline）。
-dependencies = ["numpy>=1.24", "scipy>=1.10"]
+# 数值面硬依赖：numpy（编排 + 参考核）+ scipy（费米能求根 brentq + 径向样条 CubicSpline +
+# Lebedev 角度格点 scipy.integrate.lebedev_rule，该函数自 scipy 1.15 起提供）。
+dependencies = ["numpy>=1.24", "scipy>=1.15"]
 
 [project.optional-dependencies]
 # MCP server 层：官方 SDK + fastmcp v4（渐进式披露的 visibility，依赖同一 mcp SDK v2，
@@ -41,6 +42,9 @@ mcp = ["mcp>=2.3", "fastmcp>=4.2", "pydantic>=2"]
 rpc = ["msgpack>=1.0"]
 # OpenTelemetry SDK/exporter（分布式追踪，ADR-0057 后续）；缺包时 adm.mcp._otel 静默 no-op。
 otel = ["opentelemetry-sdk>=1.20", "opentelemetry-exporter-otlp>=1.20"]
+# golden 生成脚本消费（gen_bessel/gen_kb 等 mpi4py rank 一致性断言；非生产路径）。
+# ADR-0061 D4 勘误：planewave_mpi 退休后 mpi4py 仍有消费者——golden 生成脚本，非生产代码。
+test-mpi = ["mpi4py>=3.1"]
 
 [project.scripts]
 agentic-dft-mcp = "adm.mcp.server:main"

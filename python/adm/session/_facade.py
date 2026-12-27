@@ -34,9 +34,19 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from . import _stress
+from adm.scf.davidson import DEFAULT_RESIDUAL_TOLERANCE
+
+from . import _layout, _stress
+from ._box_cache import BoxCacheOps
+from ._box_coupling import BoxCouplingOps
+from ._box_fft import BoxFftOps
+from ._box_spectral import BoxSpectralOps
+from ._boxes import BoxOps
+from ._forces_box import ForcesOps
 from ._kb_blocks import KbBlockOps
+from ._psinkr import PsinkrOps
 from ._pwproj import PwprojOps
+from ._vloc_lr import VlocLrOps
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -44,7 +54,18 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
 
-class Session(KbBlockOps, PwprojOps):
+class Session(
+    ForcesOps,
+    KbBlockOps,
+    PwprojOps,
+    BoxOps,
+    BoxCacheOps,
+    BoxCouplingOps,
+    BoxFftOps,
+    BoxSpectralOps,
+    PsinkrOps,
+    VlocLrOps,
+):
     """backend-agnostic SCF 原语 facade（组合委托，见模块 docstring）。
 
     参数：
@@ -68,11 +89,13 @@ class Session(KbBlockOps, PwprojOps):
     v_xc(r)），倒空间量带 ``_g`` 后缀（``rho_g`` 即 ρ(G)）。
 
     **status 口径**：热点核返回 pybind11 枚举（``DavidsonStatus`` / ``RayleighRitzStatus`` /
-    ``ForcesStatus``，三轨同一对象），判成功一律 ``status == adm._core.binding.<枚举>.OK``。
-    **非 OK 时的返回值三轨不同**：threads 是内核写下的残留值；mpi 是**形状正确的占位值**（wire 上
-    失败回复不带结果数组：``converged`` 全 False、``niter=0``、``evals`` 全 0、``evecs_all`` 单位阵、
-    ``forces`` 全 0）；gpu 基本同 threads，仅 Davidson 秩亏护栏映射为 ``RANK_DEFICIENT`` + 全 False/0。
-    故**先判 status、再看数据**。
+    ``ForcesStatus``，三轨同一对象）。**Davidson 的 ``OK`` 与 ``NOT_CONVERGED`` 都是有效核结果态**
+    （ADR-0083 D3：后者是达 max_iterations 未全收敛的如实标志——输出仍是末轮最佳估计、带逐带
+    ``converged`` 与 ``residual_norms`` 诊断，内部已 accept；**不是致命错误**，调用方/agent 自决）；
+    其余非 OK 才是失败。**失败时的返回值三轨不同**：threads 是内核写下的残留值；mpi 是**形状正确的
+    占位值**（wire 上失败回复不带结果数组：``converged`` 全 False、``niter=0``、``residual_norms``
+    全 0、``evals`` 全 0、``evecs_all`` 单位阵、``forces`` 全 0）；gpu 基本同 threads，仅 Davidson
+    秩亏护栏映射为 ``RANK_DEFICIENT`` + 全 False/0。故**先判 status、再看数据**。
 
     **视图语义三轨差异**（同一 API 取数形态不同）：threads = **零拷贝驻留视图**（写入即被核看见，但
     ``setup``/``allocate_*``/``clean``/``accept_wfc`` 后须重取）；mpi = ``FETCH_FIELD`` 归并**快照**
@@ -97,7 +120,12 @@ class Session(KbBlockOps, PwprojOps):
         ``meter_server``（wave-9/20d，mpi 轨有效）：打开 server 核内耗时的**客户端估计**
         （往返总耗时 − 空转基线）；缺省关，wire 帧逐位不变。client 往返墙钟始终计量。"""
         self._layout_cache: dict[str, Any] | None = None
-        self._vxc_state: dict[str, Any] = {"generation": 0, "nspin": 1, "meta": None}
+        self._vxc_state: dict[str, Any] = {
+            "generation": 0,
+            "nspin": 1,
+            "meta": None,
+            "xc": None,
+        }
         if backend == "threads":
             from ._threads import ThreadsSession
 
@@ -107,10 +135,7 @@ class Session(KbBlockOps, PwprojOps):
             try:
                 from ._mpi.session import MpiSession
             except ImportError as error:
-                raise ImportError(
-                    "backend='mpi' 需要 adm.session._mpi.session.MpiSession（RPC 计算服务器客户端，"
-                    f"Stage M M3b）加载失败：{error}"
-                ) from error
+                raise ImportError(f"backend='mpi' 需要 adm.session._mpi.session.MpiSession（RPC 计算服务器客户端，Stage M M3b）加载失败：{error}") from error
             self._impl = MpiSession(
                 n_ranks=n_ranks,
                 rpc_timeout=rpc_timeout,
@@ -124,16 +149,10 @@ class Session(KbBlockOps, PwprojOps):
             try:
                 from ._gpu.session import GpuSession
             except ImportError as error:
-                raise ImportError(
-                    "backend='gpu' 需要 adm.session._gpu.session.GpuSession（cupy 驻留轨，"
-                    f"ADR-0030 增补 A1）加载失败：{error}"
-                ) from error
+                raise ImportError(f"backend='gpu' 需要 adm.session._gpu.session.GpuSession（cupy 驻留轨，ADR-0030 增补 A1）加载失败：{error}") from error
             self._impl = GpuSession(backend=backend, n_threads=n_threads)
             return
-        raise NotImplementedError(
-            f"backend={backend!r} 尚未实现：只有 'threads'（in-process）、'mpi'（Stage M M3b）"
-            "与 'gpu'（cupy 驻留轨）"
-        )
+        raise NotImplementedError(f"backend={backend!r} 尚未实现：只有 'threads'（in-process）、'mpi'（Stage M M3b）与 'gpu'（cupy 驻留轨）")
 
     # ---- 生命周期 -----------------------------------------------------------------
     def setup(
@@ -153,7 +172,7 @@ class Session(KbBlockOps, PwprojOps):
         重 allocate、重取视图）；``clean()`` 之后调本方法可重新打开 session。三轨同形（数值内容仍
         由 ``allocate_*`` + ``init_*``/``set_*`` 填）。
         """
-        self._layout_cache = None
+        self._layout_cache = _layout.clear_layout_caches(self._impl)
         _stress._reset_vxc_guard(self)
         self._impl.setup(lattice, cutoff, k_cart)
         self._populate_layout_cache(k_cart)
@@ -165,15 +184,15 @@ class Session(KbBlockOps, PwprojOps):
         不触发 facade 层的调用计量/拦截（setup 是备料，不是 SCF 迭代窗口）。
         """
         import numpy as np
-        from . import _layout, _staging
+        from . import _staging
 
-        self._layout_cache = {
+        self._layout_cache = _layout.install_layout_cache(self._impl, {
             "npt": _layout.mesh_point_count(self._impl),
             "density_rows": _layout._readonly(_layout.density_rows(self._impl)),
             "density_g_rows": _layout._readonly(_layout.density_g_rows(self._impl)),
             "wave_rows": {ik: _layout._readonly(_layout.wave_rows(self._impl, ik)) for ik in range(len(k_cart))},
             "g_cart": _layout._readonly(_staging._g_cart_grid(self._impl)),
-        }
+        })
         rows = (self._layout_cache["density_rows"], self._layout_cache["density_g_rows"])
         if not all(np.array_equal(np.sort(r), np.arange(self._layout_cache["npt"])) for r in rows):
             raise RuntimeError("布局行序不是 0..npt-1 排列，C++/Python 线性化可能漂移")
@@ -184,7 +203,7 @@ class Session(KbBlockOps, PwprojOps):
         只清**计算上下文**的驻留（场存储/FFT/plans），不关 mpi 轨的 server 子进程与连接。``closed``
         属性反映本状态。
         """
-        self._layout_cache = None
+        self._layout_cache = _layout.clear_layout_caches(self._impl)
         _stress._reset_vxc_guard(self)
         self._impl.clean()
 
@@ -200,7 +219,7 @@ class Session(KbBlockOps, PwprojOps):
 
         单位/物理量：无（生命周期操作，不产生数值）。幂等：重复调用不报错。
         """
-        self._layout_cache = None
+        self._layout_cache = _layout.clear_layout_caches(self._impl)
         _stress._reset_vxc_guard(self)
         self._impl.close() if self.backend == "mpi" else self._impl.clean()
 
@@ -305,12 +324,24 @@ class Session(KbBlockOps, PwprojOps):
         max_iterations: int,
         expansion_factor: int,
         max_subspace: int,
-    ) -> tuple[object, NDArray[np.bool_], int]:
+        *,
+        hpsi_ready: bool = False,
+        residual_tolerance: float = DEFAULT_RESIDUAL_TOLERANCE,
+        strategy: str = "canonical",
+        kb_strategy: str = "box_uniform",
+    ) -> tuple[object, NDArray[np.bool_], int, NDArray[np.float64]]:
         """一次 block Davidson 本征求解（``ψ_init = wfc(ik)`` front，Ritz 矢量写 ``wfc_back(ik)``）。
 
-        返回 ``(status, converged, niter)``：``status`` = ``DavidsonStatus``；``converged`` =
-        ``(nband,)`` bool（逐带是否达能量阈值）；``niter`` = 迭代次数。**仅 OK 时内部已
-        ``accept_wfc``**（front/back 奇偶换指针 ⇒ 之后 ``wfc(ik)`` 视图须重取），``evals(ik)`` 同步更新。
+        返回 ``(status, converged, niter, residual_norms)``：``status`` = ``DavidsonStatus``
+        （``OK`` = 逐带双门全收敛；``NOT_CONVERGED`` = 达 ``max_iterations`` 仍有带未收敛，**如实
+        暴露不是失败**，调用方自决续/调容差/中止）；``converged`` = ``(nband,)`` bool（逐带双门
+        ``‖(H−εS)ψ_Ritz‖ < residual_tolerance`` 且 ``|Δε| < energy_tolerance``，首轮只接受残差 ~0
+        （``FIRST_ROUND_EXACT_NORM``）、第二轮起才是残差安全网 + |Δε| 精度门，ADR-0083 D1/D13）；
+        ``niter`` = 迭代次数；``residual_norms`` =
+        ``(nband,)`` float64 末轮逐带真残差范数（Hartree，诊断用）。**OK 与 NOT_CONVERGED 都在内部已
+        ``accept_wfc``**（front/back 奇偶换指针 ⇒ 之后 ``wfc(ik)`` 视图须重取），``evals(ik)`` 同步
+        更新；其余非 OK 保持 front 不动。``residual_tolerance``（关键字参，缺省
+        ``DEFAULT_RESIDUAL_TOLERANCE`` = 1e-5 Ha）= 逐带真残差范数阈值（ADR-0083 D1/D10）。
 
         参数：
             ik: k 下标（``0..nk-1``）。
@@ -320,12 +351,23 @@ class Session(KbBlockOps, PwprojOps):
             expansion_factor: 子空间扩增倍数（GPU 轨须等于 allocate 时值）。
             max_subspace: 子空间维上限；须 ``> expansion_factor·nband`` 且 ≤ 该 k 球容量
                 ``ng_w(ik)``。
+            hpsi_ready: 可选提示（缺省 ``False`` ＝本原语自己算首轮 ``Hψ``，即既有行为）。``True``
+                ⇒ 调用方声明**驻留 ``hpsi_apply(ik)`` 已经是当前 ``wfc(ik)`` front 的 ``Hψ``**
+                （同一 ``hpsi`` 作用的结果，且自那次写入起无人再写 ``wfc``/``hpsi_apply``）。
+                GPU 轨据它免掉首轮一次重复 ``Hψ``（值逐位同——消费的是同一次算符作用的同一份结果）；
+                算符表达式非默认时不复用（诚实地重算：表达式参考路与这里默认算符不同值）。
+                **threads／MPI 轨忽略该提示、照常重算（＝既有行为）**：该复用只在有设备驻留槽的 GPU
+                轨有意义，其余轨无此消费缝。传错前提（旧 ``hpsi_apply``）会静默得到错的本征值。
 
         前置：``allocate_eigensolve``（wfc/evals）+ ``allocate_kb``（动能/KB）已就绪，``wfc(ik)`` 已播种
         （首代 :func:`adm.session.init_wfc`，之后用上一代 front）；哈密顿量所需的 ``rho_g``/三势/
         ``potential_grid_field`` 已由上一轮原语写好（本原语不读外部 push 数组）。
+        ``strategy="box"`` 走与 ``hpsi(strategy="box")`` 同一盒 Hψ 执行体（Γ-only、
+        ``use_nlcc=False``）；``kb_strategy`` 选均匀/球格点；``rayleigh_ritz`` 免 strategy。
         """
-        return self._impl.eigensolve(ik, nband, energy_tolerance, max_iterations, expansion_factor, max_subspace)
+        if strategy == "canonical" and kb_strategy == "box_uniform":
+            return self._impl.eigensolve(ik, nband, energy_tolerance, max_iterations, expansion_factor, max_subspace, hpsi_ready=hpsi_ready, residual_tolerance=float(residual_tolerance))
+        return self._impl.eigensolve(ik, nband, energy_tolerance, max_iterations, expansion_factor, max_subspace, hpsi_ready=hpsi_ready, residual_tolerance=float(residual_tolerance), strategy=strategy, kb_strategy=kb_strategy)
 
     def hpsi(
         self,
@@ -333,6 +375,9 @@ class Session(KbBlockOps, PwprojOps):
         psi: NDArray[np.complex128] | None = None,
         result: NDArray[np.complex128] | None = None,
         custom_contribution: Mapping[str, object] | None = None,
+        *,
+        strategy: str | None = None,
+        kb_strategy: str = "box_uniform",
     ) -> None:
         """矩阵自由 ``H·ψ`` 作用（不物化 ng×ng 稠密 H），结果覆盖写 ``result``，**无返回**。
 
@@ -356,8 +401,15 @@ class Session(KbBlockOps, PwprojOps):
         项贡献，会话留下 pending 态（同 ik 至多一个，重复第一段走「替换 + 元数据注明」）；② 第二段
         （``custom_contribution={项名: 数组}``）⇒ 按声明契约校验（shape / dtype / layout / units）后
         按表达式项序**左结合**累加到内置参考结果上。代码永不进 server：agent 自己跑代码算贡献。
+
+        ``strategy`` ∈ ``{None, 'canonical', 'box'}``（缺省 None 维持既有表达式语义；
+        ``'box'`` 走自洽盒 Hψ 执行体，Γ-only、``use_nlcc=False`` 且与自定义表达式二选一）；
+        ``kb_strategy`` ∈ ``{box_uniform, box_spherical}``；``rayleigh_ritz`` 免 strategy。
         """
-        self._impl.hpsi(ik, psi, result, custom_contribution)
+        if strategy is None and kb_strategy == "box_uniform":
+            self._impl.hpsi(ik, psi, result, custom_contribution)
+        else:
+            self._impl.hpsi(ik, psi, result, custom_contribution, strategy=strategy, kb_strategy=kb_strategy)
 
     # ---- 算符表达式（会话状态数据；ADR-0046 D2，type-register T018） -----------------
     def expression_view(self) -> dict[str, object]:
@@ -370,8 +422,10 @@ class Session(KbBlockOps, PwprojOps):
 
         返回：``items`` 每项 = ``name`` / ``kind`` / ``order`` / 五要素契约（``quantity`` / ``symbol`` /
         ``physical_description`` / ``units`` / ``format``）+ ``operands``（读哪些驻留操作数）+
-        ``act``（该项在 act 里怎么作用）；另含 ``is_default`` / ``act_path`` / ``act_description`` /
-        ``default_names`` / ``builtin_kinds`` / ``custom_kind_support``。不触驻留资源（``setup`` 前可读）。
+        ``act``（该项在 act 里怎么作用）+ 内置项的 ``strategy``（当前选路）/ ``canonical``（省略
+        策略时的成文缺省）/ ``strategies``（该 kind 的合法策略词表）；另含 ``is_default`` /
+        ``act_path`` / ``act_description`` / ``default_names`` / ``builtin_kinds`` /
+        ``custom_kind_support``。不触驻留资源（``setup`` 前可读）。
         """
         return self._impl.expression_view()
 
@@ -382,6 +436,7 @@ class Session(KbBlockOps, PwprojOps):
         kind: str | None = None,
         contract: Mapping[str, object] | None = None,
         table: object = None,
+        strategy: str | None = None,
     ) -> dict[str, object]:
         """编辑算符表达式（``op='add' | 'remove' | 'reset'``），返回编辑后的表达式视图。
 
@@ -404,15 +459,17 @@ class Session(KbBlockOps, PwprojOps):
                 单轮执行，对角表由 ``table`` 传入）。
             table: 结构项的对角表（``g_diagonal`` 的 ``table(G)``，一维、长度 = ``ng_w(ik)``；
                 表驻留会话槽，不进 JSON metadata）。MCP 层负责解析句柄/内联后传入。
+            strategy: 内置 kind 的实现策略（枚举字符串；合法值 = 该项契约的 ``strategies`` 词表，
+                省略 ⇒ 固定成文的 ``canonical``，非启发式）；仅 ``op='add'`` 有效。未知策略 /
+                该 kind 无此策略 / 当前会话轨不在该策略 ``tracks`` 支持集 ⇒ add 边界显式
+                ``ValueError``（禁静默降级到 canonical）；``kind='custom'`` 无 strategy 维。
 
         前置：无（表达式是会话状态；``setup`` 之前也可编辑）。act 需要对应组就绪：``kinetic``/ψ 要
         ``eigensolve`` 组，``vloc``/``vh``/``vxc`` 要 ``potential`` 组 + 三势驻留，``kb`` 要 ``kb`` 组，
         自定义项要其 ``inputs`` 声明的操作数所属组（结构项要 ``eigensolve`` 组的 ψ）。重名 / 未知项名 /
-        删到空 / 契约残缺一律显式报错；编辑会使已有 pending 态失效（元数据注明）。
+        删到空 / 契约残缺 / 非法 strategy 一律显式报错；编辑会使已有 pending 态失效（元数据注明）。
         """
-        return self._impl.edit_operator_expression(
-            op, name=name, kind=kind, contract=contract, table=table
-        )
+        return self._impl.edit_operator_expression(op, name=name, kind=kind, contract=contract, table=table, strategy=strategy)
 
     def rayleigh_ritz(
         self, ik: int, nband: int
@@ -458,7 +515,7 @@ class Session(KbBlockOps, PwprojOps):
 
         前置：``allocate_eigensolve``（wfc）+ ``setup``（``rho_grid``）。
         """
-        self._impl.rho_from_wfc(ik, wfc_borrowed, occupation)
+        _stress._bump_density_generation(self, self._impl.rho_from_wfc(ik, wfc_borrowed, occupation))
 
     def potential_grid(self) -> None:
         """三势 assembly（全驻留、无参数、无返回）：``V(G) ← V_H(G) + FFT[v_xc(r)] + V_loc(G)``。
@@ -496,46 +553,7 @@ class Session(KbBlockOps, PwprojOps):
         两操作数均可传 ``None`` ⇒ 驻留 ``rho_g()`` / ``rho_complex()``。
         前置：缺省操作数需 ``allocate_rho``。
         """
-        self._impl.g_to_grid(field_g, field_grid)
-
-    def forces(
-        self,
-        species_index: NDArray[np.int32],
-        angular_by_species: Sequence[NDArray[np.int32]],
-        presence: NDArray[np.uint8],
-        occupations_by_k: Sequence[NDArray[np.float64]],
-        kweights: NDArray[np.float64],
-        alpha: float,
-    ) -> tuple[object, NDArray[np.float64]]:
-        """总 Hellmann-Feynman 力，返回 ``(status, forces)``：``forces`` ``(natom, 3)`` **Hartree/Bohr**。
-
-        物理：``F_a = −dE/dR_a``（Hellmann-Feynman + 非局域 KB + 局域赝势 + NLCC + 离子-离子 Ewald 全
-        含在内；公式唯一实现在 C++/``adm.scf.forces``）。``status`` = ``ForcesStatus``，**非 OK 则不
-        返回可信力**（mpi 轨给全 0 占位）。
-
-        参数：
-            species_index: ``(natom,)`` int32 原子→物种索引（caller-owned，不驻留）。
-            angular_by_species: 逐物种投影子角动量（须与 ``allocate_forces`` 时一致）。
-            presence: ``(nspecies,)`` uint8，1 = 有 NLCC 芯。
-            occupations_by_k: 逐 k 占据（长度 ≤ ``nband``；力只用占据加权，不重算 μ）。
-            kweights: ``(nk,)`` float64，``Σ_k w_k = 1``（漏乘会让力整体偏 ``nk`` 倍）。
-            alpha: Ewald 分裂参数（Bohr⁻¹）：惯例由 ``ΣZ`` 与 ``cutoff_rho``（密度截断，
-                ``g_max=√(2·cutoff_rho)``；见 ``forces_cutoff_rho_hartree``）选；GPU 轨校验它与该
-                规则一致，不一致即 ``ValueError``（不静默忽略）。
-                〔superseded by ADR-0030 A2，2026-12-13：旧文档写的「与 ``4·cutoff`` 选」把 NCPP
-                的 4×（密度截断 = 4·波函数截断）在 caller 侧又乘了一次，与能量侧
-                （``ewald.py`` ``g_max=√(2·cutoff_rho)``）分裂；``cutoff_rho`` 已是密度截断，
-                下游禁再乘 NCPP 因子。〕
-
-        前置：``allocate_forces`` + staging 已填（位置/电荷/形状因子）+ 收敛态 ``rho_grid`` 与
-        ``vxc_grid`` 就位（力核读驻留，不读 push 数组）。自旋（``nspin=2``）守卫：驻留
-        ``vxc_grid()`` 单槽必须是两道均值势且与当前密度同代（``calc_vh_vloc_vxc`` 后 ``push_vxc_grid``
-        均值），否则 ``RuntimeError``；``nspin=1`` 不受此守卫限制。
-        """
-        _stress._guard_vxc(self, "forces")
-        return self._impl.forces(
-            species_index, angular_by_species, presence, occupations_by_k, kweights, alpha
-        )
+        _stress._bump_density_generation(self, self._impl.g_to_grid(field_g, field_grid))
 
     # ---- 标量访问器 ---------------------------------------------------------------
     @property
@@ -807,19 +825,22 @@ class Session(KbBlockOps, PwprojOps):
         return self._impl.kb_p(ik)
 
     def rho_grid(self) -> NDArray[np.float64]:
-        """**实空间**价密度 ``ρ_val(r)``：``(npt,)`` float64，单位 **Bohr⁻³**，C++ density 布局行序。
+        """**实空间**价密度 ``ρ_val(r)``：``(npt,)`` float64，单位 **Bohr⁻³**，C++ density slab 布局。
 
-        **不是** C-order 网格：要 numpy 运算须经布局桥（``adm.session.density_rows`` /
-        ``scatter_rows``）；且 ``rho_from_wfc`` 每 k **覆盖写**它，故它不能当累加器（跨 k 求和用
-        ``accumulate_rho``）。
+        **不是** C-order 网格（slab flat 偏移 ``z*nx*ny+y*nx+x``，x 最快）：读成 C-order 须经布局桥
+        ``gather_rows(rho_grid(), density_rows(session))``（零拷等价视图
+        ``rho_grid().reshape(nz,ny,nx).transpose(2,1,0)``）；C-order→slab 写向是 ``scatter_rows``
+        （见 :meth:`push_rho_grid`）。且 ``rho_from_wfc`` 每 k **覆盖写**它，故它不能当累加器
+        （跨 k 求和用 ``accumulate_rho``）。
         """
         return self._impl.rho_grid()
 
     def rho_complex(self) -> NDArray[np.complex128]:
-        """ρ(r) 的**复数加宽** FFT 缓冲：``(npt,)`` complex128，同 density 实空间行序。
+        """ρ(r) 的**复数加宽** FFT 缓冲：``(npt,)`` complex128，同 density 实空间 slab 行序。
 
         角色：``grid_to_g`` 的缺省实空间操作数（实数密度到场 FFT 输入的加宽），虚部物理上应为 0。
-        由 ``push_rho_complex`` 写、``g_to_grid`` 可覆盖写。
+        由 ``push_rho_complex`` 写、``g_to_grid`` 可覆盖写。读写方向同 :meth:`rho_grid`
+        （``gather_rows`` 读出 C-order / ``scatter_rows`` 写入 slab）。
         """
         return self._impl.rho_complex()
 
@@ -944,8 +965,8 @@ class Session(KbBlockOps, PwprojOps):
     def push_rho_grid(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
         """写 ``rho_grid()``（``(npt,)`` float64 **Bohr⁻³** 的实空间价密度），返回写入的数组。
 
-        典型用途：把 caller-owned C-order 密度经布局桥 ``gather_rows`` 后写回驻留（收敛后算力，或
-        混合后推进下一代）。
+        典型用途：把 caller-owned C-order 密度经布局桥 ``scatter_rows``（C-order→slab）后写回驻留
+        （收敛后算力，或混合后推进下一代）。
         """
         return _stress._bump_density_generation(self, self._impl.push_rho_grid(values))
 
@@ -994,7 +1015,10 @@ class Session(KbBlockOps, PwprojOps):
         """分配应力的 E-staging 组（**纯内存，无数值**）：12 张表 + 17 条 scratch + Ewald 表容量。
 
         物理：``alpha`` 是 Ewald 分裂参数（Bohr⁻²，与能量侧**同一值**；参考胞选定后视为常数，故
-        pair 列表容量与反空间阻尼共用它）。分配内容 = 密度球内 ``G``/``|G|²``/``S(G)``、纯
+        pair 列表容量与反空间阻尼共用它）。**取法指路**：``alpha`` 须与 ``calc_vnn`` 回的
+        ``diagnostics.alpha`` 同一值（``kernel_auto`` 时 calc_vnn 已按统一规则回显解析实值，直接
+        引用即可）；缺省 ``0.0`` 三轨均报错（不隐式默认，须显式传）。分配内容 = 密度球内
+        ``G``/``|G|²``/``S(G)``、纯
         ``v_xc(G)``、UPF 的 ``V_loc(r)`` 与 ``ρ_c(r)``、Ewald 的 G 球与 pair 列表（三表各一对）。
         范围：``nspin=1`` / LDA（``lda_pz``）/ NCPP **单物种**（``stress.h`` 假设；多物种会在服务
         端被拒）。

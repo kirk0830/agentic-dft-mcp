@@ -50,7 +50,7 @@ except OSError:  # 依赖前缀缺失/未设 ADM_LIBXC_PATH：C++ 侧仍由 ctes
     _LIBXC_PATH = None
 
 pytestmark = pytest.mark.skipif(
-    _LIBXC_PATH is None, reason="找不到 C libxc（libxc.so.9）；见 adm.scf.libxc.library_path"
+    _LIBXC_PATH is None, reason="找不到 C libxc（libxc.so.15）；见 adm.scf.libxc.library_path"
 )
 
 

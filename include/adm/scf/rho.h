@@ -55,6 +55,8 @@ namespace adm {
 //   stick_work     倒空间工作缓冲（长 ns_local·nz，同上）
 //   send_buf/recv_buf  转置 scratch（长 ≥ max(ns_total·nplane_local, ns_local·nz)）
 //   plans          make_fft_plans 建好的 plan 缓存（只读，故意 const）
+//   taken_scratch/locals_scratch/count_scratch  布局校验工作区（caller-owned、setup 定尺复用；
+//                  契约同 fft_kernel.h，ADR-0079 D3：逐带热路径零校验分配）
 //
 // 逐带集合语义：每一带都调用一次 fft_g_to_grid（内部一次 alltoallv），**所有 rank 逐带一起进**
 // （零本地系数的 rank 也进；nb 各 rank 一致，集合前提成立）。空 nb 时各 rank 同时不进入=安全。
@@ -68,9 +70,12 @@ void calc_rho_from_wfc(const CommunicationDomain& cd, const FftGridRankPartition
                        Buffer<std::complex<double>>& slab_work,
                        Buffer<std::complex<double>>& stick_work,
                        Buffer<std::complex<double>>& send_buf,
-                       Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans);
+                       Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans,
+                       std::span<char> taken_scratch, std::span<std::size_t> locals_scratch,
+                       std::span<std::size_t> count_scratch);
 
-// 原子赝密度叠加的**倒空间**价电子密度（单物种 SCF 初始猜测），对应 Python 参考
+// 原子赝密度叠加的**倒空间**价电子密度（SCF 初始猜测；核单-κ 形，多物种由驱动层逐物种求和，
+// MS-04 已交付），对应 Python 参考
 // `python/adm/scf/density.py::calc_rho_from_atomic`：
 //
 //   ρ(G) = radial_sum(G) · S(G) / Ω，radial_sum(G) = Σ_k rhoatom_k·grid_weights_k·j₀(G·r_k)
@@ -94,7 +99,8 @@ void calc_rho_from_atomic(std::span<const double> g_norm,
                           std::span<double> integrand, std::span<double> radial_sum,
                           std::span<std::complex<double>> rho_g);
 
-// NLCC 芯密度叠加的**倒空间**电荷密度 ρ_core(G)（单物种；只进 XC，不进 Hartree/电子数），
+// NLCC 芯密度叠加的**倒空间**电荷密度 ρ_core(G)（核单-κ 形，多物种由驱动层求和（MS-04 已交付）；
+// 只进 XC，不进 Hartree/电子数），
 // 对应 Python 参考 `python/adm/scf/density.py::calc_rho_from_core`。**6b 的薄包装**：
 //
 //   radial_density = 4π·r²·core_radial   （体密度 ρ_c → PP_RHOATOM 的 4πr²ρ 径向密度）

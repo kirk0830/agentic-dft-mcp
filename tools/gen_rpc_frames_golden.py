@@ -143,8 +143,14 @@ def _cases() -> list[dict]:
         ),
         _request("prepare_kb_pwproj_request", ops.OP_PREPARE_KB_PWPROJ, [_i32([0, 3, 1, 2])]),
         _request("kb_from_pwproj_request", ops.OP_KB_FROM_PWPROJ, [0]),
+        # wave-18/B1：mask 径向表备料（nspecies + 逐物种 1 元素 int32 ragged）。
+        _request(
+            "prepare_mask_radial_request",
+            ops.OP_PREPARE_MASK_RADIAL,
+            [2, [_i32([200]), _i32([150])]],
+        ),
         _request("clean_request", ops.OP_CLEAN, []),
-        _request("eigensolve_request", ops.OP_EIGENSOLVE, [0, 8, 1e-10, 100, 2, 40]),
+        _request("eigensolve_request", ops.OP_EIGENSOLVE, [0, 8, 1e-10, 100, 2, 40, 1e-6]),
         _request("hpsi_request_explicit", ops.OP_HPSI, [0, psi, -psi]),
         _request("hpsi_request_none", ops.OP_HPSI, [1, None, None]),
         _request("hpsi_request_mixed", ops.OP_HPSI, [0, psi, None]),
@@ -217,10 +223,67 @@ def _cases() -> list[dict]:
             ops.OP_PUSH_FIELD,
             [ops.FIELD_KB_C_BLOCK, 0, [_f64([1.0, 2.0]), _f64([3.0])]],
         ),
+        # wave-18/B1：mask 径向表（FIELD_MASK_RADIAL，物种索引槽）走通用数据平面的读/写帧。
+        _request(
+            "fetch_field_request_mask_radial",
+            ops.OP_FETCH_FIELD,
+            [ops.FIELD_MASK_RADIAL, 1],
+        ),
+        _request(
+            "push_field_request_mask_radial",
+            ops.OP_PUSH_FIELD,
+            [
+                ops.FIELD_MASK_RADIAL,
+                1,
+                [_f64([0.5, 0.25]), _f64([0.5, 0.25])],
+            ],
+        ),
+        # wave-18/B1：slab ↔ 小盒交换（计划三张全局表 + 操作数）。两盒（2 点 / 1 点）。
+        _request(
+            "slab_to_box_request",
+            ops.OP_EXCHANGE_SLAB_TO_BOX,
+            [
+                _i64([0, 2, 3]),
+                _i32([0, 1, 0]),
+                _i64([5, 7, 2]),
+                _c128([1.0 + 0.0j, 2.0 + 1.0j, -0.5 + 0.5j, 3.0 - 2.0j]),
+            ],
+        ),
+        _request(
+            "box_to_slab_request",
+            ops.OP_EXCHANGE_BOX_TO_SLAB,
+            [
+                _i64([0, 2, 3]),
+                _i32([0, 1, 0]),
+                _i64([5, 7, 2]),
+                [_c128([1.0 + 0.0j, 2.0 + 1.0j]), _c128([-0.5 + 0.5j])],
+            ],
+        ),
         _reply(
             "eigensolve_reply",
             ops.OP_EIGENSOLVE,
-            [np.asarray([True, True, False, True, False, True, True, True], dtype=np.bool_), 23],
+            [
+                np.asarray([True, True, False, True, False, True, True, True], dtype=np.bool_),
+                23,
+                np.asarray(
+                    [4.2e-7, 6.1e-7, 3.0e-2, 5.5e-7, 1.1e-1, 7.3e-7, 8.8e-7, 9.9e-7],
+                    dtype=np.float64,
+                ),
+            ],
+        ),
+        # ADR-0083 D3：NOT_CONVERGED（DavidsonStatus=7）是核结果态，可携带结果字段（无 message）。
+        _reply(
+            "eigensolve_reply_not_converged",
+            ops.OP_EIGENSOLVE,
+            [
+                np.asarray([True, False, False, True, False, False, True, True], dtype=np.bool_),
+                100,
+                np.asarray(
+                    [4.2e-7, 2.0e-2, 5.0e-2, 6.0e-7, 3.3e-2, 8.1e-2, 9.0e-7, 7.0e-7],
+                    dtype=np.float64,
+                ),
+            ],
+            status=7,
         ),
         _reply(
             "rayleigh_ritz_reply",
@@ -255,6 +318,17 @@ def _cases() -> list[dict]:
             [[_c128([1.0 + 0.0j, 2.0 + 1.0j]), _c128([-0.5 + 0.5j])]],
         ),
         _reply("fetch_field_reply_empty", ops.OP_FETCH_FIELD, [[]]),
+        # wave-18/B1：slab→box 回复逐盒 ragged；box→slab 回复单个全局 slab 数组。
+        _reply(
+            "slab_to_box_reply",
+            ops.OP_EXCHANGE_SLAB_TO_BOX,
+            [[_c128([1.0 + 0.0j, 2.0 + 1.0j]), _c128([-0.5 + 0.5j])]],
+        ),
+        _reply(
+            "box_to_slab_reply",
+            ops.OP_EXCHANGE_BOX_TO_SLAB,
+            [_c128([1.0 + 0.0j, 2.0 + 1.0j, -0.5 + 0.5j, 3.0 - 2.0j])],
+        ),
         _reply(
             "eigensolve_reply_error",
             ops.OP_EIGENSOLVE,
@@ -273,7 +347,7 @@ def _cases() -> list[dict]:
                     (ops.OP_POTENTIAL_GRID, rpc.encode_payload(ops.OP_POTENTIAL_GRID, [])),
                     (
                         ops.OP_EIGENSOLVE,
-                        rpc.encode_payload(ops.OP_EIGENSOLVE, [0, 8, 1e-10, 100, 2, 40]),
+                        rpc.encode_payload(ops.OP_EIGENSOLVE, [0, 8, 1e-10, 100, 2, 40, 1e-6]),
                     ),
                 ]
             ],
@@ -294,6 +368,10 @@ def _cases() -> list[dict]:
                                 [True, True, False, True, False, True, True, True], dtype=np.bool_
                             ),
                             23,
+                            np.asarray(
+                                [4.2e-7, 6.1e-7, 3.0e-2, 5.5e-7, 1.1e-1, 7.3e-7, 8.8e-7, 9.9e-7],
+                                dtype=np.float64,
+                            ),
                         ],
                         "",
                     ),
@@ -379,7 +457,9 @@ def _render_case(case: dict, filename: str, digest: str) -> list[str]:
     if case["kind"] != "request":
         lines.append(f"status {case['status']}")
         lines.append(f"message {case['message']}".rstrip())
-    if case["kind"] == "request" or (case["kind"] == "reply" and case["status"] == 0):
+    if case["kind"] == "request" or (
+        case["kind"] == "reply" and (case["status"] == 0 or bool(case["fields"]))
+    ):
         schema = (
             ops.REQUEST_SCHEMA[case["op"]]
             if case["kind"] == "request"

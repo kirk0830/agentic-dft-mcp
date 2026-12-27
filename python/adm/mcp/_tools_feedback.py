@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from ._wiring import wired
+
 _FEEDBACK_LOG: list[dict] = []
 
 
+@wired
 async def submit_feedback(
     category: str,
     description: str,

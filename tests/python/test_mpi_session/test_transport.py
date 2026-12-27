@@ -115,9 +115,11 @@ def test_no_reply_is_rpc_timeout() -> None:
 
 def test_require_status_ok_bands() -> None:
     assert require_status_ok(ops.OP_INIT, (0, [], "")) == (0, [])
-    # 热点 op 的 status 落核枚举值域（0..6）＝结果（如 Davidson 未收敛），不是错误。
+    # 热点 op 的 status 落核枚举值域（0..7；7 = DavidsonStatus.NOT_CONVERGED，ADR-0083 D3）
+    # ＝结果（如 Davidson 未收敛），不是错误。
     assert require_status_ok(ops.OP_RAYLEIGH_RITZ, (3, ["x"], "")) == (3, ["x"])
-    assert KERNEL_STATUS_MAX == 6 and is_hot_op(ops.OP_RAYLEIGH_RITZ)
+    assert require_status_ok(ops.OP_EIGENSOLVE, (7, ["c", 1, "r"], "")) == (7, ["c", 1, "r"])
+    assert KERNEL_STATUS_MAX == 7 and is_hot_op(ops.OP_RAYLEIGH_RITZ)
     # 热点 op 的语义拒绝带（0x0100 起）⇒ 可恢复异常。
     with pytest.raises(RpcStatusError) as hot:
         require_status_ok(ops.OP_FETCH_FIELD, (SEMANTIC_STATUS_BAND, [], "未备料"))
@@ -164,7 +166,7 @@ def test_status_band_recoverable_on_live_server(serial_server) -> None:
 
 
 def test_kernel_status_passthrough_on_live_server(serial_server) -> None:
-    """热点 op 的 status 落核枚举 0..6 ⇒ `require_status_ok` 放行（不是错误）。"""
+    """热点 op 的 status 落核枚举 0..7 ⇒ `require_status_ok` 放行（不是错误）。"""
     process = serial_server
     transport = process.transport
     assert transport.call(ops.OP_INIT, [1])[0] == 0

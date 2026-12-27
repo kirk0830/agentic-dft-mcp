@@ -1,15 +1,17 @@
-"""run_scf 驱动自旋流 plumbing（BL-spin-06a；ADR-0032 决策1a/2/3/4/6，ADR-0008）。
+"""run 驱动自旋流 plumbing（BL-spin-06a；ADR-0032 决策1a/2/3/4/6，ADR-0008）。
 
 被测（**驱动层**：占据自旋轴 / 密度逐通道累加 / 能量 Σ_σ / setup 均分播种 / 主循环编排 /
 返回契约加法扩展 / 注入点随 nspin 解析）：
 
-- ``run_scf._occupation``：``σ = 0`` 每通道整数占据 ``2/nspin``、``σ > 0`` 的 ``(nspin,nk,nbands)``
+- ``driver._occupation``：``σ = 0`` 每通道整数占据 ``2/nspin``、``σ > 0`` 的 ``(nspin,nk,nbands)``
   堆叠与**共享唯一 μ**、容器随 ``nspin`` 加一层自旋轴。
-- ``run_scf._density``：``_split_density_equally``（ζ=0 均分播种/重构）与 ``_calc_rho_from_bands``
+- ``driver._density``：``_split_density_equally``（ζ=0 均分播种/重构）与 ``_calc_rho_from_bands``
   的逐通道累加（每次 ``calc_rho_from_wfc_spin`` 调用走 (nspin,nbands,npt) 规整张量）。
-- ``run_scf._energy``：``Σ_σ`` 三项 k-求和能量 + ``∫ρv_xc = Σ_σ∫ρ_σ v_xc^σ`` + ``E_xc`` 用总密度。
-- ``run_scf._setup``：注入点缺省值随 ``nspin`` 解析、自旋 × 对称约化的显式拒绝、磁矩播种的
-  物理上限校验（播种本体见 BL-spin-06b 的 :mod:`test_spin_magnetization`）。
+- ``driver._energy``：``Σ_σ`` 三项 k-求和能量 + ``∫ρv_xc = Σ_σ∫ρ_σ v_xc^σ`` + ``E_xc`` 用总密度。
+- ``driver._setup``：注入点缺省值随 ``nspin`` 解析、磁矩播种的物理上限校验（播种本体见
+  BL-spin-06b 的 :mod:`test_spin_magnetization`）。自旋 × 对称约化已由 ADR-0018 增补覆盖
+  （磁群完整）：原来的「显式拒绝」钉已取代为接受/等价用例（磁群物理门的本体在
+  :mod:`test_spin_symmetry`）。
 
 期望值来源（不是实现自证）：
 
@@ -43,23 +45,22 @@ from adm.scf import (  # noqa: E402  (须在 sys.path 修正后导入)
     calc_rho_from_wfc,
     calc_rho_from_wfc_spin,
     libxc,
-    run_scf,
+    run,
 )
 from adm.scf.occupation import calc_occ_fermi_entropy  # noqa: E402
-from adm.scf.run_scf import (  # noqa: E402
+from adm.scf.driver import (  # noqa: E402
     _calc_band_energy,
     _calc_energy_terms,
     _calc_kinetic_energy,
     _calc_occupation,
     _calc_rho_from_bands,
-    _check_spin_symmetry,
     _pad_spectra,
     _resolve_calc_exc_vxc,
     _resolve_calc_rho,
     _split_density_equally,
 )
 
-from adm.scf.run_scf._setup import _check_spin_seeding  # noqa: E402  (新门未进包命名空间)
+from adm.scf.driver._setup import _check_spin_seeding  # noqa: E402  (新门未进包命名空间)
 
 from .conftest import si_input  # noqa: E402  (包级共享常量/体系 helper)
 
@@ -69,7 +70,7 @@ try:
 except OSError:  # 依赖前缀缺失：ζ=0 端到端用例跳过，合成数组用例仍跑
     _HAS_LIBXC = False
 
-needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.9）")
+needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.15）")
 
 #: 小截断对照点（``ng = 65``）：稠密 ``eigh`` 廉价，两条策略在同一体系上都能跑满 SCF。
 GOLDEN_CUTOFF_HARTREE = 3.0
@@ -316,7 +317,7 @@ def test_spin_seeding_is_implemented_since_bl_spin_06b():
     _check_spin_seeding(2, None, np.array([4.0]))  # 自旋 + 无播种（ζ=0）照旧
     _check_spin_seeding(2, np.array([0.5, -0.5]), np.array([4.0, 4.0]))  # 合法播种通过
     # 端到端：驱动 setup 边界不再拒绝播种（跑到第 1 步即返回，物理锚点在 06b 的测试模块）。
-    result = run_scf(
+    result = run(
         si_input(nspin=2, initial_magnetization=[0.5, -0.5], cutoff=GOLDEN_CUTOFF_HARTREE),
         max_iter=1,
         eigensolver=EigensolverStrategy.DENSE,
@@ -328,18 +329,41 @@ def test_spin_seeding_is_implemented_since_bl_spin_06b():
 def test_spin_scf_runs_with_explicit_none_initial_magnetization():
     """``nspin=2`` + ``initial_magnetization=None`` 正常走 ζ=0 对称 SCF（``total_moment`` 恰为 0）。"""
     data = dict(cutoff=GOLDEN_CUTOFF_HARTREE, nspin=2, initial_magnetization=None)
-    result = run_scf(si_input(**data), max_iter=200)
+    result = run(si_input(**data), max_iter=200)
     assert result["converged"] is True
     assert result["total_moment"] == 0.0
     assert result["charge"] == pytest.approx(result["n_electrons"], rel=1e-10)
 
 
-def test_spin_with_symmetry_reduction_is_rejected():
-    """自旋 × 对称约化组合未验收（ADR-0032 决策6）：显式拒绝，不静默走未验收路径。"""
-    _check_spin_symmetry(1, True)  # 非磁 + 对称约化照旧
-    _check_spin_symmetry(2, False)  # 自旋 + 完整网格照旧
-    with pytest.raises(NotImplementedError):
-        _check_spin_symmetry(2, True)
+@needs_libxc
+def test_spin_with_symmetry_reduction_is_accepted():
+    """自旋 × 对称约化**已验收**（ADR-0018 增补 D1–D11）：取代原「显式拒绝」钉，禁新旧共存。
+
+    机制 G 取代闭合：原来的「自旋 + 对称约化」显式拒绝分支已删除（ADR-0018 增补 D9），
+    ``nspin=2`` + ``use_symmetry=True`` 走磁群路（非磁 ζ=0 退化全空间群＋Θ；磁序走 Shubnikov
+    磁群）。磁群 op 集/折叠/等价门在 :mod:`test_spin_symmetry`；此处只钉「入口接受 + ir-k 容器
+    结构 + Γ-only 理想位力被投影」三条边界事实（实测：能量与全网格差 1.3e-7 Ha，力 9.2e-3 → 0）。
+    """
+    result = run(
+        si_input(nspin=2, cutoff=GOLDEN_CUTOFF_HARTREE), max_iter=200, use_symmetry=True
+    )
+    assert result["converged"] is True
+    assert set(result["kpoints"]) == {
+        "kmesh", "nk", "nk_full", "k_fractional", "k_cart", "weights", "orbit_sizes",
+        "mapping", "n_ops_used",
+    }
+    assert result["kpoints"]["nk"] == 1  # Γ-only 折叠后仍 1 k
+    assert np.sum(result["kpoints"]["weights"]) == pytest.approx(1.0, abs=1e-14)
+    assert result["total_moment"] == 0.0
+    assert np.array_equal(result["rho_spin"][..., 0], result["rho_spin"][..., 1])
+    assert result["charge"] == pytest.approx(result["n_electrons"], rel=1e-10)
+    # 理想位力：全网格留 aliasing 残力（实测 9.2e-3 eV/Å），对称路径经投影清零。
+    assert np.max(np.abs(result["forces"])) * EV_PER_HARTREE_BOHR < 1e-9
+    plain = run(
+        si_input(nspin=2, cutoff=GOLDEN_CUTOFF_HARTREE), max_iter=200, use_symmetry=False
+    )
+    assert np.max(np.abs(plain["forces"])) * EV_PER_HARTREE_BOHR > 1e-3
+    assert result["energy"] == pytest.approx(plain["energy"], rel=0.0, abs=1e-5)
 
 
 # --------------------------------------------------------------------- 端到端：ζ=0 退化硬门
@@ -366,8 +390,8 @@ def test_zeta0_spin_scf_degenerates_to_nspin1(eigensolver, cutoff):
         tol_drho=1e-10,
         tol_energy=1e-10,
     )
-    reference = run_scf(si_input(cutoff=cutoff, nspin=1), **options)
-    spin = run_scf(si_input(cutoff=cutoff, nspin=2), **options)
+    reference = run(si_input(cutoff=cutoff, nspin=1), **options)
+    spin = run(si_input(cutoff=cutoff, nspin=2), **options)
 
     assert spin["converged"] is True and reference["converged"] is True
     assert spin["energy"] == pytest.approx(reference["energy"], rel=0.0, abs=TOL_ZETA0_ENERGY)
@@ -406,8 +430,8 @@ def test_zeta0_spin_scf_with_smearing_shares_the_fermi_level():
     """``σ > 0`` 自旋：两通道共享唯一 μ，分数占据 × degeneracy 与 nspin=1 一致、熵同量级。"""
     data = dict(kmesh=(2, 2, 2), cutoff=GOLDEN_CUTOFF_HARTREE)
     options = dict(max_iter=200, smearing_sigma=SI_SMEARING_SIGMA)
-    reference = run_scf(si_input(nspin=1, **data), **options)
-    spin = run_scf(si_input(nspin=2, **data), **options)
+    reference = run(si_input(nspin=1, **data), **options)
+    spin = run(si_input(nspin=2, **data), **options)
 
     assert reference["fermi_energy"] is not None and spin["fermi_energy"] is not None
     # 共享唯一 μ：两通道谱进同一张量、同一次 brentq（ADR-0032 决策1a）。

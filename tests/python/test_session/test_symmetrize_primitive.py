@@ -45,8 +45,12 @@ import pytest  # noqa: E402
 
 pytest.importorskip("spglib", reason="群平均需要 spglib 探测空间群操作（可选依赖，缺包显式跳过）")
 
-from adm.scf import enumerate_planewaves  # noqa: E402
-from adm.scf.symmetry import calc_symmetry_ops  # noqa: E402
+from adm.scf import enumerate_planewaves, fft_grid_to_g  # noqa: E402
+from adm.scf.symmetry import (  # noqa: E402
+    calc_symmetrized_magnetization_g,
+    calc_symmetrized_rho_g,
+    calc_symmetry_ops,
+)
 from adm.session import (  # noqa: E402
     Session,
     density_g_rows,
@@ -248,3 +252,195 @@ def test_push_rho_g_gpu_round_trip_bitwise() -> None:
         assert np.array_equal(np.asarray(session.rho_g()), values)
     finally:
         session.clean()
+
+# --------------------------------------------------------------------- 统一密度对称化 A (ρ_total, m) 基
+
+#: 逐通道 character 口径（A (ρ_total, m) 对角基：total / magnetization）。
+CHANNEL_CHARACTERS = ("total", "magnetization")
+
+
+def _magnetic_ops(magnetization):
+    """磁群 ops（种子磁矩由 calc_symmetry_ops 的 magnetization 入参决定探测哪个群）。"""
+    return calc_symmetry_ops(
+        SI_CELL_BOHR, SI_POSITIONS_BOHR, list(SYMBOLS), magnetization=magnetization
+    )
+
+
+@pytest.fixture(scope="module")
+def afm_ops() -> dict:
+    """AFM 种子 [0.5, -0.5]：48 op、24 个带 Θ（磁群 227.130，θ 是群同态）。"""
+    ops = _magnetic_ops([0.5, -0.5])
+    assert int(np.asarray(ops["time_reversal"], dtype=bool).sum()) == 24
+    return ops
+
+
+@pytest.fixture(scope="module")
+def fm_ops() -> dict:
+    """FM 种子 [1.0, 1.0]：48 op、θ 全 0（无时间反演 op）。"""
+    ops = _magnetic_ops([1.0, 1.0])
+    assert int(np.asarray(ops["time_reversal"], dtype=bool).sum()) == 0
+    return ops
+
+
+def _band_limited(seed: int, npt: int, support: np.ndarray) -> np.ndarray:
+    """复随机带限场（球掩模到物理支撑；群平均幂等只在带限上精确成立）。"""
+    rng = np.random.default_rng(seed)
+    values = np.zeros(npt, dtype=np.complex128)
+    count = int(support.sum())
+    values[support] = rng.standard_normal(count) + 1j * rng.standard_normal(count)
+    return values
+
+
+def _hermitian_band_limited(
+    seed: int, npt: int, grid_shape: tuple[int, ...], support: np.ndarray
+) -> np.ndarray:
+    """实空间实噪声 → G 空间带限场（保厄米 ρ(−G)=conj(ρ(G))；实空间物理量）。"""
+    rng = np.random.default_rng(seed)
+    values = fft_grid_to_g(rng.standard_normal(npt), grid_shape)
+    return np.where(support, values, 0.0)
+
+
+def test_symmetrize_channels_scalar_total_bitwise_unchanged(si_pws: dict, si_ops: dict) -> None:
+    """nspin=1 标量路逐位不变：默认 characters（全 total）== calc_symmetrized_rho_g；characters=["total"] 同值。"""
+    grid_shape = tuple(int(value) for value in si_pws["grid_shape"])
+    triples = np.asarray(si_pws["integer_triples"], dtype=np.int64)
+    support = np.asarray(si_pws["kinetic"], dtype=np.float64) <= 2.0 * SI_CUTOFF_HARTREE * (
+        1.0 + 1e-12
+    )
+    density = _band_limited(11, int(si_pws["npt"]), support)
+    reference = calc_symmetrized_rho_g(density, si_ops, triples, grid_shape)
+    default, default_diag = symmetrize_channels(density, si_ops, triples, grid_shape)
+    explicit, explicit_diag = symmetrize_channels(
+        density, si_ops, triples, grid_shape, characters=("total",)
+    )
+    assert np.array_equal(default, reference), "nspin=1 标量路径与 calc_symmetrized_rho_g 不逐位"
+    assert np.array_equal(explicit, reference)
+    for diagnostics in (default_diag, explicit_diag):
+        assert diagnostics["characters"] == ["total"]
+        assert diagnostics["channels"] == 1
+        assert diagnostics["grey_group"] is True
+        assert diagnostics["moment_max_abs_after"] == 0.0
+        assert len(diagnostics["per_channel"]) == 1
+    # 库层向后兼容：characters=None 对多通道仍全标量（全 total）；A 基 character 由调用方显式给。
+    other = _band_limited(12, int(si_pws["npt"]), support)
+    scalar_pair = np.stack([density, other], axis=-1)
+    both_default, both_diag = symmetrize_channels(scalar_pair, si_ops, triples, grid_shape)
+    assert both_diag["characters"] == ["total", "total"]
+    for channel, source in enumerate((density, other)):
+        assert np.array_equal(
+            both_default[:, channel], calc_symmetrized_rho_g(source, si_ops, triples, grid_shape)
+        )
+
+
+@pytest.mark.parametrize("container", ["afm_ops", "fm_ops"])
+def test_symmetrize_channels_per_channel_character_bitwise(
+    container: str, si_pws: dict, afm_ops: dict, fm_ops: dict
+) -> None:
+    """逐通道 character：total 逐位 == calc_symmetrized_rho_g；m 逐位 == calc_symmetrized_magnetization_g。
+
+    ``symmetrize_channels`` 现状逐通道全标量（磁群下 m 通道漏 (−1)^θ）是缺陷，本测试钉住修复后
+    的逐位口径（total / m 两个 character 各走既有群平均核，共享 _calc_group_average）。
+    """
+    ops = {"afm_ops": afm_ops, "fm_ops": fm_ops}[container]
+    grid_shape = tuple(int(value) for value in si_pws["grid_shape"])
+    triples = np.asarray(si_pws["integer_triples"], dtype=np.int64)
+    npt = int(si_pws["npt"])
+    support = np.asarray(si_pws["kinetic"], dtype=np.float64) <= 2.0 * SI_CUTOFF_HARTREE * (
+        1.0 + 1e-12
+    )
+    total = _hermitian_band_limited(21, npt, grid_shape, support)
+    moment = _hermitian_band_limited(22, npt, grid_shape, support)
+    combined = np.stack([total, moment], axis=-1)
+
+    symmetric, diagnostics = symmetrize_channels(
+        combined, ops, triples, grid_shape, characters=CHANNEL_CHARACTERS
+    )
+    reference_total = calc_symmetrized_rho_g(total, ops, triples, grid_shape)
+    reference_moment = calc_symmetrized_magnetization_g(moment, ops, triples, grid_shape)
+    assert np.array_equal(symmetric[:, 0], reference_total), (
+        f"{container}: total 通道与 calc_symmetrized_rho_g 不逐位"
+    )
+    assert np.array_equal(symmetric[:, 1], reference_moment), (
+        f"{container}: m 通道与 calc_symmetrized_magnetization_g 不逐位（漏 (−1)^θ？）"
+    )
+    assert diagnostics["characters"] == ["total", "magnetization"]
+    assert diagnostics["channels"] == 2
+    assert diagnostics["grey_group"] is False
+    assert diagnostics["moment_max_abs_after"] == float(np.abs(reference_moment).max())
+    assert len(diagnostics["per_channel"]) == 2
+    assert diagnostics["per_channel"][0]["character"] == "total"
+    assert diagnostics["per_channel"][1]["character"] == "magnetization"
+
+    # 投影性质（m 通道在磁群下是带符号群平均 ⇒ P²=P、带符号群不变）
+    again, _ = symmetrize_channels(
+        symmetric, ops, triples, grid_shape, characters=CHANNEL_CHARACTERS
+    )
+    scale = np.abs(symmetric).max()
+    assert scale > 0.0
+    assert np.abs(again - symmetric).max() <= PROJECTION_TOL * scale, "统一群平均必须幂等"
+    moment_scale = np.abs(reference_moment).max()
+    shape = np.asarray(grid_shape)
+    half = np.abs(triples).max(axis=0)
+    for rotation, translation, reversed_sign in zip(
+        ops["rotations"], ops["translations"], np.asarray(ops["time_reversal"], dtype=bool)
+    ):
+        mapped = triples @ rotation
+        representable = np.all(np.abs(mapped) <= half, axis=1)
+        flat = np.ravel_multi_index(np.mod(mapped, shape).T, tuple(shape))
+        sign = -1.0 if reversed_sign else 1.0
+        phase = sign * np.exp(-2j * np.pi * (triples @ translation))
+        moved = np.where(representable, reference_moment[flat] * phase, 0.0)
+        inside = representable & support
+        assert np.abs(moved[inside] - reference_moment[inside]).max() <= 1e-11 * moment_scale
+    # 保厄米：m::(−G) = conj(m(G))（实空间 m 仍为实；与 calc_symmetrized_magnetization_g 逐位承接）
+    position_of = {tuple(row): index for index, row in enumerate(triples.tolist())}
+    for index, row in enumerate(triples.tolist()):
+        opposite = position_of.get(tuple(-np.asarray(row)))
+        if opposite is not None:
+            assert reference_moment[index] == pytest.approx(
+                np.conj(reference_moment[opposite]), abs=1e-11 * moment_scale
+            )
+
+
+def test_symmetrize_channels_grey_group_projects_magnetization_to_zero(
+    si_pws: dict, si_ops: dict
+) -> None:
+    """灰群（非磁紧凑编码，time_reversal 全 True）：m 通道投影恒 0（m_sym ≡ 0 逐位）。"""
+    grid_shape = tuple(int(value) for value in si_pws["grid_shape"])
+    triples = np.asarray(si_pws["integer_triples"], dtype=np.int64)
+    npt = int(si_pws["npt"])
+    support = np.asarray(si_pws["kinetic"], dtype=np.float64) <= 2.0 * SI_CUTOFF_HARTREE * (
+        1.0 + 1e-12
+    )
+    total = _band_limited(31, npt, support)
+    moment = _band_limited(32, npt, support)
+    assert np.abs(moment).max() > 0.0, "输入 m 非零 ⇒ 下方全零断言有区分度"
+    symmetric, diagnostics = symmetrize_channels(
+        np.stack([total, moment], axis=-1),
+        si_ops,
+        triples,
+        grid_shape,
+        characters=CHANNEL_CHARACTERS,
+    )
+    assert np.all(symmetric[:, 1] == 0.0), "灰群含纯 Θ ⇒ 磁化通道不变子空间只有 0"
+    assert np.array_equal(
+        symmetric[:, 0], calc_symmetrized_rho_g(total, si_ops, triples, grid_shape)
+    )
+    assert diagnostics["grey_group"] is True
+    assert diagnostics["moment_max_abs_after"] == 0.0
+    assert diagnostics["moment_after"] == 0.0
+    assert diagnostics["per_channel"][1]["character"] == "magnetization"
+
+
+def test_symmetrize_channels_character_validation(si_pws: dict, si_ops: dict) -> None:
+    """character 长度/取值不自洽显式报错（不静默按全标量处理）。"""
+    grid_shape = tuple(int(value) for value in si_pws["grid_shape"])
+    triples = np.asarray(si_pws["integer_triples"], dtype=np.int64)
+    npt = int(si_pws["npt"])
+    combined = np.zeros((npt, 2), dtype=np.complex128)
+    with pytest.raises(ValueError, match="characters"):
+        symmetrize_channels(combined, si_ops, triples, grid_shape, characters=("total",))
+    with pytest.raises(ValueError, match="character"):
+        symmetrize_channels(
+            combined, si_ops, triples, grid_shape, characters=("total", "unknown")
+        )

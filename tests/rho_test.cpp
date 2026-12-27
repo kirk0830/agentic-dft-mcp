@@ -150,7 +150,10 @@ struct Workspace {
     Workspace(const Layout& layout, const adm::FftGridRankPartition& part)
         : slab_work(part.nplane_local * plane_size(layout)),
           stick_work(part.ns_local * layout.ngrid_z), send_buf(scratch_count(part, layout.ngrid_z)),
-          recv_buf(scratch_count(part, layout.ngrid_z)), plans(adm::FFT_PLAN_COUNT) {
+          recv_buf(scratch_count(part, layout.ngrid_z)),
+          // ADR-0079 D3：布局校验工作区 caller-owned、setup 定尺复用。
+          validate_taken(plane_size(layout), 0), validate_locals(part.ns_local, 0U),
+          validate_counts(part.nrank, 0U), plans(adm::FFT_PLAN_COUNT) {
         adm::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
                             part.ns_local, slab_work, stick_work, plans);
     }
@@ -166,8 +169,16 @@ struct Workspace {
     adm::Buffer<Complex> stick_work;
     adm::Buffer<Complex> send_buf;
     adm::Buffer<Complex> recv_buf;
+    std::vector<char> validate_taken;
+    std::vector<std::size_t> validate_locals;
+    std::vector<std::size_t> validate_counts;
     adm::Buffer<fftw_plan> plans;
 };
+
+bool partition_valid(const adm::FftGridRankPartition& part) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_partition_valid(part, ns_counted);
+}
 
 void call_rho(const adm::CommunicationDomain& cd, const adm::FftGridRankPartition& part,
               const adm::PlanewaveParallelMapping& map, const Layout& layout,
@@ -175,7 +186,8 @@ void call_rho(const adm::CommunicationDomain& cd, const adm::FftGridRankPartitio
               std::span<double> rho, Workspace& work) {
     adm::calc_rho_from_wfc(cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
                            layout.stick_columns, wfc, occ, volume, rho, work.slab_work,
-                           work.stick_work, work.send_buf, work.recv_buf, work.plans);
+                           work.stick_work, work.send_buf, work.recv_buf, work.plans,
+                           work.validate_taken, work.validate_locals, work.validate_counts);
 }
 
 double relative_difference(std::span<const double> actual, std::span<const double> expect,
@@ -404,7 +416,7 @@ void check_golden_case(const char* name, const adm::CommunicationDomain& cd) {
 
     const Layout layout = layout_of(golden);
     const adm::FftGridRankPartition part = make_partition(layout, cd);
-    ASSERT_TRUE(adm::is_fft_partition_valid(part));
+    ASSERT_TRUE(partition_valid(part));
     ASSERT_EQ(part.stick_owner, golden.owner) << name << " 划分与 Python 参考不一致";
     ASSERT_EQ(part.nplane_per_rank, golden.nplane) << name << " z-slab 切段与 Python 参考不一致";
 

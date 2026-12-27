@@ -337,6 +337,19 @@ struct DualParts {
     std::vector<Int> full_columns;
 };
 
+//: ADR-0079 D3：C++ 校验函数收 caller-owned owner 计数工作区（测试侧临时分配）。
+bool partition_valid(const adm::FftGridRankPartition& part) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_partition_valid(part, ns_counted);
+}
+
+bool kernel_valid(const adm::FftGridRankPartition& part, const adm::PlanewaveParallelMapping& map,
+                  const Layout& layout) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
+                                    ns_counted);
+}
+
 bool build_parts(const Layout& layout, std::size_t nrank, std::size_t irank, DualParts& parts) {
     const std::size_t nstick = layout.ngrid_x * layout.ngrid_y;
     const std::array<std::size_t, 3> ngrid{layout.ngrid_x, layout.ngrid_y, layout.ngrid_z};
@@ -349,7 +362,7 @@ bool build_parts(const Layout& layout, std::size_t nrank, std::size_t irank, Dua
     parts.density = adm::build_fft_partition_inherit(full_lengths, parent, parts.wave,
                                                      layout.ngrid_z, nrank, irank);
     parts.full_columns = full_stick_columns(nstick, layout.ngrid_y);
-    return adm::is_fft_partition_valid(parts.wave) && adm::is_fft_partition_valid(parts.density);
+    return partition_valid(parts.wave) && partition_valid(parts.density);
 }
 
 std::size_t scratch_count(const adm::FftGridRankPartition& part, std::size_t ngrid_z) {
@@ -363,7 +376,12 @@ struct Workspace {
           stick_density(parts.density.ns_local * layout.ngrid_z),
           send_buf(std::max(scratch_count(parts.wave, layout.ngrid_z),
                             scratch_count(parts.density, layout.ngrid_z))),
-          recv_buf(send_buf.size()), plans_wave(adm::FFT_PLAN_COUNT),
+          recv_buf(send_buf.size()),
+          // ADR-0079 D3：校验工作区 caller-owned、setup 定尺复用（wave/density 两划分槽各一组）。
+          validate_taken(plane_size(layout), 0), validate_locals_wave(parts.wave.ns_local, 0U),
+          validate_counts_wave(parts.wave.nrank, 0U),
+          validate_locals_density(parts.density.ns_local, 0U),
+          validate_counts_density(parts.density.nrank, 0U), plans_wave(adm::FFT_PLAN_COUNT),
           plans_density(adm::FFT_PLAN_COUNT) {
         adm::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, parts.wave.nplane_local,
                             parts.wave.ns_local, slab_work, stick_wave, plans_wave);
@@ -385,6 +403,11 @@ struct Workspace {
     adm::Buffer<Complex> stick_density;
     adm::Buffer<Complex> send_buf;
     adm::Buffer<Complex> recv_buf;
+    std::vector<char> validate_taken;
+    std::vector<std::size_t> validate_locals_wave;
+    std::vector<std::size_t> validate_counts_wave;
+    std::vector<std::size_t> validate_locals_density;
+    std::vector<std::size_t> validate_counts_density;
     adm::Buffer<fftw_plan> plans_wave;
     adm::Buffer<fftw_plan> plans_density;
 };
@@ -416,8 +439,7 @@ bool make_single_k_mapping(const Sphere& sphere, const Layout& layout,
     map.g_index_glb.assign(local_glb.begin(), local_glb.begin() + local_count);
     map.g_index_fft.assign(local_fft.begin(), local_fft.begin() + local_count);
     map.g_index_grid.assign(local_grid.begin(), local_grid.begin() + local_count);
-    return adm::is_mapping_valid(map) &&
-           adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z);
+    return adm::is_mapping_valid(map) && kernel_valid(part, map, layout);
 }
 
 bool make_density_mapping(const Layout& layout, const adm::FftGridRankPartition& part,
@@ -442,8 +464,7 @@ bool make_density_mapping(const Layout& layout, const adm::FftGridRankPartition&
     map.g_index_glb.assign(local_glb.begin(), local_glb.begin() + local_count);
     map.g_index_fft.assign(local_fft.begin(), local_fft.begin() + local_count);
     map.g_index_grid.assign(local_grid.begin(), local_grid.begin() + local_count);
-    return adm::is_mapping_valid(map) &&
-           adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z);
+    return adm::is_mapping_valid(map) && kernel_valid(part, map, layout);
 }
 
 //: 本地行 → 全局球 ordinal（生产 flat 语义 ↔ golden/参考 ordinal 语义的显式 searchsorted 置换）。
@@ -512,9 +533,10 @@ std::vector<double> reference_slab(const Layout& layout, const Sphere& sphere,
 void call_rho(const adm::CommunicationDomain& cd, const Layout& layout, const DualParts& parts,
               const adm::PlanewaveParallelMapping& map, std::span<const Complex> wfc,
               std::span<const double> occ, double volume, std::span<double> rho, Workspace& work) {
-    adm::calc_rho_from_wfc(cd, parts.wave, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
-                           layout.stick_columns, wfc, occ, volume, rho, work.slab_work,
-                           work.stick_wave, work.send_buf, work.recv_buf, work.plans_wave);
+    adm::calc_rho_from_wfc(
+        cd, parts.wave, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, layout.stick_columns,
+        wfc, occ, volume, rho, work.slab_work, work.stick_wave, work.send_buf, work.recv_buf,
+        work.plans_wave, work.validate_taken, work.validate_locals_wave, work.validate_counts_wave);
 }
 
 void forward_density(const adm::CommunicationDomain& cd, const Layout& layout,
@@ -523,7 +545,8 @@ void forward_density(const adm::CommunicationDomain& cd, const Layout& layout,
                      Workspace& work) {
     adm::fft_grid_to_g(cd, parts.density, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
                        parts.full_columns, field_grid, field_g, work.slab_work, work.stick_density,
-                       work.send_buf, work.recv_buf, work.plans_density);
+                       work.send_buf, work.recv_buf, work.plans_density, work.validate_taken,
+                       work.validate_locals_density, work.validate_counts_density);
 }
 
 // --- 判据 / 归约 --------------------------------------------------------------------------
@@ -723,7 +746,7 @@ void check_reference_anchor() {
     layout.stick_columns = golden.stick_columns;
     const adm::FftGridRankPartition part =
         adm::build_fft_partition_balanced(layout.stick_len, layout.ngrid_z, 1, 0);
-    ASSERT_TRUE(adm::is_fft_partition_valid(part));
+    ASSERT_TRUE(partition_valid(part));
     ASSERT_EQ(part.stick_owner, golden.owner);
     ASSERT_EQ(part.nplane_per_rank, golden.nplane);
     const RhoGoldenRank& entry = golden.ranks[0];
@@ -1274,7 +1297,8 @@ TEST(RhoDualLayoutTest, RejectsInvalidInputs) {
                      layout.stick_columns, std::span<const Complex>(wfc.data(), wfc.size()),
                      std::span<const double>(occ.data(), occ.size()), 10.0,
                      std::span<double>(rho.data(), rho.size()), short_slab, work.stick_wave,
-                     work.send_buf, work.recv_buf, work.plans_wave),
+                     work.send_buf, work.recv_buf, work.plans_wave, work.validate_taken,
+                     work.validate_locals_wave, work.validate_counts_wave),
                  "");
 }
 

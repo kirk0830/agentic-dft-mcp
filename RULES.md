@@ -33,9 +33,12 @@
   static free function 置于消费它的 .cpp（如 orthogonalize），不进公共 API。
 - 【已定】**名不重复路径域语义**（ADR-0024，用户 2026-12-05）：函数/类型名不重复 import 路径（包/模块）已携带的**域语境**——
   路径既给域（scf/pw/pp/xc 等），名只补「区分自身所需」的动作+对象/方法，不复述域（避免不良语义扩散）。
-  反例 `from adm.scf import run_scf` = "run_scf of scf of adm"，scf 域重复（A 类违例）；正例 `adm.scf.run`、`os.path.join`。
+  反例：驱动名把域 `scf` 再写一遍（念作 "run 带 scf 后缀 of scf of adm"，scf 域重复，A 类违例；
+  该存量违例已于 2026-12-23 改名波次改为 `adm.scf.run`＋包 `adm.scf.driver/`，ADR-0024 增补）；
+  正例 `from adm.scf import run`（= "run of scf of adm"）、`os.path.join`。
   **判定**：重复 token 是**域语境**（A 类，原则禁止，新命名当场否）还是**动作对象**（B 类，受 calc_<具体量> 保护，容忍模块=对象结构冗余如 stress.calc_stress）。
-  存量 run_scf grandfather 留 FP-02 待执行改名；前瞻即刻生效，新命名 bargain 须念 "c of b of a" 查域 token 重复。
+  存量 A 类违例已由 2026-12-23 改名波次清零（FP-02② 闭合，clean break 无别名）；
+  前瞻即刻生效，新命名 bargain 须念 "c of b of a" 查域 token 重复。
 - 【已定】容器命名原则（ADR-0009）：容器名可指称其索引空间（planewave / grid / band 等
   基组/几何概念），严禁指称所存物理量（density / wavefunction / potential）。
   禁止 `PW_Basis` 式"物理量即容器"命名。
@@ -52,9 +55,11 @@
   - 大小写：类型 PascalCase（**尽可能全称**，自解释），**缩写按词**（Fft/Xc/Pw/Mpi/Gpu，非 FFT/XC/PW）；
     变量/函数 snake_case；常量 UPPER_SNAKE_CASE（配置宏保留 ADM_ 前缀以区分）；宏禁止（配置宏例外）。
   - 实例短别名：类型名全称自解释时，实例变量可用注册短别名（如 cd = CommunicationDomain）；别名须登记注册表。
-  - 下划线：snake_case 词间单 `_`；私有成员尾单 `_`（不计入数量上限）；禁前导/双/连续下划线。
+  - 下划线：snake_case 词间单 `_`；C++ 私有成员尾单 `_`（不计入数量上限）；**Python 私有符号允许前导单下划线**
+    （语言惯例，ADR-0060 D5，用户 2026-12-18 裁决）；禁双前导（name mangling）/连续下划线。
   - 硬上限（已定，可豁免）：标识符总长 ≤ 32 字符；每段（snake 词 / Pascal 大写词）≤ 16 字符
     （容纳全称如 Communication=13）；snake_case 下划线数 ≤ 3。最小长度：变量 ≥ 2（注册短索引/别名豁免）。
+    **测试函数名豁免总长/下划线数硬上限**（pytest 长描述名行业惯例，ADR-0060 D5，用户 2026-12-18 裁决）；仍须语义自明。
   - 检查：`readability-identifier-naming`（大小写/前后缀，现成）+ `readability-identifier-length`
     （**最小**长度，现成）；**最大长度/段长/下划线数/缩写合规需自研 lint**（clang-tidy 无现成最大长度检查）。
   - 豁免：`// NOLINT(具体check)` + 理由注释 + 登记 naming-exemptions + 人工评审批准。
@@ -88,8 +93,16 @@
   over 连续内存？⑦ 是否一种划分？⑧ 几个量是真构成对象还是仅被一起消费（后者不捆绑）？
   逐类与用户协商命名；implementor 任务卡创建类型前须附本体档案。
 - RAII 一切资源；禁止裸 `new`/`delete`；禁止全局可变状态。
+- 【已定】**禁裸指针（新代码）**（ADR-0060 D11，用户 2026-12-18 裁决）：观察用**引用**、拥有用**智能指针**，
+  禁裸指针参数/局部拥有（"万一有人不小心给 new 一下"）；span 等视图封装的内部实现除外；
+  存量非拥有观察指针渐进 retrofit。**Integrator 式资源句柄封装获准**：通讯域等环境上下文不作形参
+  来回传（心智负担），以对象存引用（free-function-first 的句柄式例外，用户明确批准）；领域行为仍 free function。
 - 错误处理提案：边界处异常 / 内部 `std::expected<T,E>`（GCC 13 可用）；不变量用 assert。
 - const 正确性：默认 const，可变性显式声明。
+- 【已定】**布尔分支闭合原则**（ADR-0060 D10，用户 2026-12-18 裁决）：分支判断谨慎加入布尔量——
+  每多一个布尔，分支空间整整翻倍；优先用**数据存在性/枚举/类型**做单维分派，不用布尔旗标做方法路由
+  （反例：`becp_is_input` 旗标×输入数据的组合空间，ADR-0060 D9 整改）。**每一支都必须行为良定义
+  （分支闭合）**：不可能/非法组合须显式拒绝或被设计消除，禁留未定义支；验收须查布尔分支闭合。
 - 头文件自包含（include-what-you-use）；禁止 `using namespace std;` 出现在头文件。
 - 注释只写 WHY（隐藏约束、不变量、反直觉行为）；公共 API 需简短 doc 注释。
 - host / device 代码物理分离；kernel 启动必须经统一封装（流、错误检查、launch 配置）。
@@ -102,7 +115,7 @@
 ## 6. 异构与混合编程【已定】
 - 【已定】实施顺序：CPU MPI 优先，GPU 按热点后置（ADR-0012，修订 ADR-0005 sequencing）。〔sequencing 已再修订：MPI 后置 step4（C++ kernels 后）、CUDA step5，「CPU MPI 优先」失效——per ADR-0017:35 与下条增量顺序，2026-12-09〕
 - 【已定】增量顺序（ADR-0017，修订 0012 sequencing）：Python-first 流程 → C++ kernels（无营养留
-  Python、开放 ML 注入）→ OpenMP/MPI → CUDA → 流程下沉 C++ face〔**2026-12-09 精确化（ADR-0036/0034 增补 + ADR-0039 F-ORCH）：step6「C++ face」语义 = 热点核 binding + 驻留双轨 + 原语暴露供 agent 逐轮编排，非 C++ run_scf 全驱动；run_scf 降级 Python 参考/oracle，产品入口是原语 tool + agent 编排**〕；避免不必要封装/抽象。
+  Python、开放 ML 注入）→ OpenMP/MPI → CUDA → 流程下沉 C++ face〔**2026-12-09 精确化（ADR-0036/0034 增补 + ADR-0039 F-ORCH）：step6「C++ face」语义 = 热点核 binding + 驻留双轨 + 原语暴露供 agent 逐轮编排，非 C++ run 全驱动；run 降级 Python 参考/oracle，产品入口是原语 tool + agent 编排**〕；避免不必要封装/抽象。
 - 【已定】自研薄抽象，不引入 Kokkos/SYCL 重框架（ADR-0005）；容器/布局第一天 GPU-friendly
   （连续、G-fastest、pinned-ready、显式驻留），GPU 后置 = 加速非返工。
 - 【已定】混合层级：MPI（k 点 / 能带 / 实空间分组）+ OpenMP（主机线程）+ CUDA（设备，后置）。

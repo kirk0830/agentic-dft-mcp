@@ -58,6 +58,8 @@ namespace adm {
 //   component_g    scratch [nk*ngmax] complex：逐分量 iG·rho_g 的工作区（与 rho_g 不可同址）。
 //   grid_scratch   scratch [npt_loc] complex：正向输入（实部 = rho_slab）与每次逆变换输出的
 //                  暂存（与 rho_slab 不可同址）。**初值不被保留**。
+//   taken_scratch/locals_scratch/count_scratch  布局校验工作区（caller-owned、setup 定尺复用；
+//                  契约同 fft_kernel.h，ADR-0079 D3：热路径零校验分配）。
 //
 // 集合语义：内部一次正向 + 三次逆向 FFT，每方向各一次 alltoallv，**所有 rank 无条件进**
 // （零本地系数 rank 也进；集合前提由 FFT 层保证）。P == 1 走 memcpy 平凡分支。
@@ -73,7 +75,9 @@ void calc_rho_gradient(
     std::span<std::complex<double>> rho_g, std::span<std::complex<double>> component_g,
     std::span<std::complex<double>> grid_scratch, Buffer<std::complex<double>>& slab_work,
     Buffer<std::complex<double>>& stick_work, Buffer<std::complex<double>>& send_buf,
-    Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans);
+    Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans,
+    std::span<char> taken_scratch, std::span<std::size_t> locals_scratch,
+    std::span<std::size_t> count_scratch);
 
 // 实空间矢量场的谱散度 ∇·A = Σ_a ∂_a A_a = Σ_a IFFT(iG_a·A_a(G))。
 //
@@ -97,7 +101,9 @@ void calc_field_divergence(
     std::span<std::complex<double>> g_field, std::span<std::complex<double>> g_accum,
     std::span<std::complex<double>> grid_scratch, Buffer<std::complex<double>>& slab_work,
     Buffer<std::complex<double>>& stick_work, Buffer<std::complex<double>>& send_buf,
-    Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans);
+    Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans,
+    std::span<char> taken_scratch, std::span<std::size_t> locals_scratch,
+    std::span<std::size_t> count_scratch);
 
 // σ(r) = ∇ρ·∇ρ（Bohr⁻⁸，标量收缩），实空间逐格点、**无通信无 FFT**。
 //
@@ -148,7 +154,7 @@ void calc_vxc_gga(std::span<const double> rho_slab, std::span<const double> rho_
 // ∂E/∂ρ_σ,j 精确等于 vrho_σ,j − [D(A_σ)]_j —— 这就是 2-channel FD 硬门逐点成立的原因
 // （两个通道**各自独立**做中心差分）。系数 2/1 与符号由该 FD 门钉死。
 
-// σ 的上三角三分量（Bohr⁻⁸，**每格点交错** [uu, ud, dd]，与本地 libxc 5.2.3 的 nspin=2
+// σ 的上三角三分量（Bohr⁻⁸，**每格点交错** [uu, ud, dd]，与本地 libxc 7.2.1 的 nspin=2
 // 排布一致）：σ_uu = ∇ρ_up·∇ρ_up、σ_ud = ∇ρ_up·∇ρ_down、σ_dd = ∇ρ_down·∇ρ_down。
 //
 // 参数：gradient_up_x/y/z、gradient_down_x/y/z 各 [npt_loc] double（calc_rho_gradient 的

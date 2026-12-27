@@ -20,18 +20,20 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from adm.scf.run_scf._convergence import _calc_spin_drho
-from adm.scf.run_scf._density import (
+from adm.scf.driver._convergence import _calc_spin_drho
+from adm.scf.driver._matrixfree import _eigen_info, _summarize_eigen
+from adm.scf.driver._density import (
     _split_density_by_magnetization,
     _split_density_equally,
     _split_total_and_magnetization,
 )
-from adm.scf.run_scf._setup import (
+from adm.scf.driver._setup import (
     _magnetization_factors_from_species,
     _rho_grid_from_species,
 )
 
-from ._layout import density_rows, gather_rows, mesh_point_count
+from ._evals_batch import read_evals_batch
+from ._layout import density_rows, mesh_point_count, scatter_rows
 from ._reduce import accumulate_rho, calc_energy, calc_occupation
 from ._staging import calc_vh_vloc_vxc, fill_forces_staging
 from ._stress import _stress_device_face
@@ -46,7 +48,7 @@ if TYPE_CHECKING:
 def _initial_spin_density(staged: dict, config: dict) -> NDArray[np.float64]:
     """``nspin=2`` 初始密度 ``(npt, 2)``：无播种均分、非零播种按逐物种磁矩结构因子破对称。
 
-    与 ``run_scf._driver`` 的播种段同一路线（BL-spin-06b）：``ρ_mag = F_κ(G)·S_m,κ(G)/Ω`` 复用
+    与 ``driver._driver`` 的播种段同一路线（BL-spin-06b）：``ρ_mag = F_κ(G)·S_m,κ(G)/Ω`` 复用
     :func:`adm.scf.density.calc_rho_from_atomic`，再按 ``(ρ_total, m)`` 拆通道；``ζ = 0`` 时
     ``_split_density_equally`` 与 ``nspin=1`` 逐位退化。
     """
@@ -77,19 +79,31 @@ def _solve_channels(
     staged: dict,
     rho_grid: NDArray[np.float64],
     wfc_start,
-) -> tuple[list, list, NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    energy_tolerance: float | None = None,
+) -> tuple[list, list, NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], dict]:
     """自旋通道循环：逐通道写 ``v_xc^σ`` → assemble → 逐 k 暖启动，返回势/谱/波函数容器。
 
+    ``energy_tolerance`` 是本代 Davidson 的 ``|Δε|`` 门（ADR-0083 D11：主循环按 QE ethr 律逐代
+    调度）；``None`` ⇒ 退回 ``staged["energy_tolerance"]`` 锚值（既有直接调用方兼容）。
+
     Returns
-        ``(evals_all, wfc_all, rho_xc_total, exc_grid, vxc_spin)``；``wfc_start[ispin][ik]`` 是
-        上一代该通道的本征矢（首代 = :func:`init_wfc` 的播种），``None`` 即播种。
+        ``(evals_all, wfc_all, rho_xc_total, exc_grid, vxc_spin, eigen)``；
+        ``wfc_start[ispin][ik]`` 是上一代该通道的本征矢（首代 = :func:`init_wfc` 的播种），
+        ``None`` 即播种；``eigen`` 是本代本征诊断汇总（逐 k 收敛位/残差范数/NOT_CONVERGED 标志，
+        ADR-0083 D7；未收敛不硬停）。
     """
     nspin = staged["nspin"]
     nk = int(session.nk)
     real_rows = density_rows(session)
     seeds = staged["wfc_seed"] if wfc_start is None else wfc_start
+    solver_tolerance = (
+        float(staged["energy_tolerance"])
+        if energy_tolerance is None
+        else float(energy_tolerance)
+    )
     evals_all: list[list[NDArray[np.float64]]] = [[] for _ in range(nspin)]
     wfc_all: list[list[NDArray[np.complex128]]] = [[] for _ in range(nspin)]
+    eigen_infos: list[list[dict]] = [[] for _ in range(nspin)]
     rho_xc_total = np.zeros(mesh_point_count(session))
     exc_grid = np.zeros(mesh_point_count(session))
     vxc_spin = np.zeros((mesh_point_count(session), nspin))
@@ -104,26 +118,28 @@ def _solve_channels(
             xc=staged["xc"],
             spin_index=ispin,
         )
-        session.push_vxc_grid(gather_rows(vxc_spin[:, ispin], real_rows))
+        session.push_vxc_grid(scatter_rows(vxc_spin[:, ispin], real_rows, mesh_point_count(session)))
         session.potential_grid()
         for ik in range(nk):
             session.push_wfc(ik, np.asarray(seeds[ispin][ik], dtype=np.complex128))
-            evals_all[ispin].append(
-                solve_warm(
-                    session,
-                    ik,
-                    nband=staged["nband"],
-                    energy_tolerance=staged["energy_tolerance"],
-                    max_iterations=staged["max_eigen_iterations"],
-                    expansion_factor=staged["expansion_factor"],
-                )[0][: staged["nband"]]
+            _evals, _status, _used_rr, converged, residual_norms, niter = solve_warm(
+                session,
+                ik,
+                nband=staged["nband"],
+                energy_tolerance=solver_tolerance,
+                residual_tolerance=staged["residual_tolerance"],
+                max_iterations=staged["max_eigen_iterations"],
+                expansion_factor=staged["expansion_factor"],
+                fetch_evals=False,  # 本通道 k 循环后一次批量取全 k（ADR-0080 A4）
             )
+            eigen_infos[ispin].append(_eigen_info(converged, residual_norms, niter))
             wfc_all[ispin].append(np.array(session.wfc(ik)))
+        evals_all[ispin].extend(read_evals_batch(session, staged["nband"]))
     face = _stress_device_face(session)
     if face is not None:
         # 25e-2e 装填点：双通道 v_xc (npt, 2) → GPU 驻留 vxc_spin 槽（stress 取数面同源场）。
         face.push_spin_potential(vxc_spin)
-    return evals_all, wfc_all, rho_xc_total, exc_grid, vxc_spin
+    return evals_all, wfc_all, rho_xc_total, exc_grid, vxc_spin, _summarize_eigen(eigen_infos)
 
 
 def _run_generation_spin(
@@ -131,14 +147,18 @@ def _run_generation_spin(
     staged: dict,
     rho_grid: NDArray[np.float64],
     wfc_start,
+    energy_tolerance: float | None = None,
 ) -> dict:
-    """``nspin=2`` 一代 SCF：两通道顺序求解、共享 Fermi 一次求根、双路残差（同 ``_driver``）。"""
+    """``nspin=2`` 一代 SCF：两通道顺序求解、共享 Fermi 一次求根、双路残差（同 ``_driver``）。
+
+    ``energy_tolerance`` 是本代 Davidson 的 ``|Δε|`` 门；``None`` ⇒ ``staged`` 锚值。
+    """
     nspin = staged["nspin"]
     npt = mesh_point_count(session)
     rho_spin = np.asarray(rho_grid, dtype=np.float64)
     rho_total_in, moment_in = _split_total_and_magnetization(rho_spin)
-    evals_all, wfc_all, rho_xc_total, exc_grid, vxc_spin = _solve_channels(
-        session, staged, rho_spin, wfc_start
+    evals_all, wfc_all, rho_xc_total, exc_grid, vxc_spin, eigen = _solve_channels(
+        session, staged, rho_spin, wfc_start, energy_tolerance
     )
     occupations, number_of_bands, fermi_energy, entropy = calc_occupation(
         session,
@@ -195,11 +215,12 @@ def _run_generation_spin(
         "vxc_spin": vxc_spin,
         "terms": terms,
         "drho": drho,
+        "eigen": eigen,
     }
 
 
 def _spin_force_occupations(generation: dict) -> list[NDArray[np.float64]]:
-    """两通道占据带拼成每 k 一维前缀（``run_scf._assemble_force_bands`` 同一口径）。"""
+    """两通道占据带拼成每 k 一维前缀（``driver._assemble_force_bands`` 同一口径）。"""
     occupations = generation["occupations"]
     counts = generation["number_of_bands"]
     flat = []
@@ -254,7 +275,7 @@ def _push_concatenated_bands(session: Session, staged: dict, generation: dict) -
 def _stress_fields(session: Session, staged: dict, generation: dict, rho_grid) -> dict | None:
     """收敛态的应力取数面（自旋/GGA 才有；供 ``calc_stress`` 的 ``spin_state``）。
 
-    内容与 :func:`adm.scf.stress_run_scf.stress_state_from_result` 同一口径：per-channel 价密度、
+    内容与 :func:`adm.scf.stress_run.stress_state_from_result` 同一口径：per-channel 价密度、
     per-channel ``v_xc``、逐通道波函数（动能/KB 项的球内系数来源）、全网格谱入参。``nspin=1``
     的 LDA 不需要它（返回 ``None``），既有返回契约不变。
 

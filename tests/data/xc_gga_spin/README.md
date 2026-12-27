@@ -3,23 +3,22 @@
 本目录数据由 `tools/gen_xc_gga_spin_golden.py` 生成，供 `tests/gga_spin_test.cpp`
 （`calc_exc_vxc_gga(nspin=2)` / `calc_gga_sigma_spin` / `calc_gga_flux_spin` /
 `calc_vxc_gga_spin` 的 golden 用例）对照。被测对象见 `include/adm/scf/gga.h` 与
-`include/adm/scf/potential.h`（C++ 直调 libxc 5.2.3，`nspin = 2`，rho/vrho 按格点交错、
+`include/adm/scf/potential.h`（C++ 直调 libxc 7.2.1，`nspin = 2`，rho/vrho 按格点交错、
 sigma/vsigma 按格点交错三分量），验收见任务卡 `docs/tasks/backlog/BL-spin-02.md`。
 
 ## 来源（provenance）
 
 - 生成脚本：`tools/gen_xc_gga_spin_golden.py`（本仓库）。
 - 参考实现：`python/adm/scf/potential.py::calc_exc_vxc_gga_spin_libxc` 与
-  `python/adm/scf/libxc.py::calc_gga_exc_vxc_spin`（ctypes 包 libxc 5.2.3，
+  `python/adm/scf/libxc.py::calc_gga_exc_vxc_spin`（ctypes 包 libxc 7.2.1，
   ADR-0031：`XC_GGA_X_PBE=101` + `XC_GGA_C_PBE=130`，`nspin = XC_POLARIZED = 2`）。
 - **前提勘误〔2026-12，ADR-0050 A1.2 / ADR-0051 D5〕**：本节原写「两边 ctypes 包**同一个**
-  `libxc.so.9` 5.2.3 ⇒ 同源硬门，**不引入版本差**，并据此把 elementwise 判据钉成 1e-15。
-  该前提**已失效**：C++ 侧 libxc 由 conda **源码构建**（ADR-0051 D5），而这里的 golden 由
-  另一份 libxc 构建（生成时的环境）产出 ⇒ 两侧的 libm/向量化/浮点求值顺序都不同，
-  「逐点逐位相同」不再有保证。判据因此改为 house norm 相对界
-  `max|Δ| / max(1, max|期望|) <= 1e-12`（见下「容差」节）；本机（当前构建）实测仍逐位相同，
-  但那只是巧合，不是契约。**这是跨构建差异、不是归约序差异 ⇒ serial 与 MPI 档同值**
-  （ADR-0050 A1.2，第三条账）。
+  `libxc.so.15` 7.2.1 ⇒ 同源硬门，**不引入版本差**，并据此把 elementwise 判据钉成 1e-15。
+  该「逐位相同」前提对**跨构建**不成立：C++ 侧 libxc 由**源码构建**（ADR-0051 D5），而这里的
+  golden 由另一份构建（生成时的环境）产出 ⇒ 两侧的 libm/向量化/浮点求值顺序都不同。判据
+  因此是 house norm 相对界 `max|Δ| / max(1, max|期望|) <= 1e-12`（见下「容差」节）；本机（同一
+  7.2.1 二进制）实测逐位相同，但那只保证本机，不是跨机构建契约。**这是跨构建差异、不是归约序
+  差异 ⇒ serial 与 MPI 档同值**（ADR-0050 A1.2，第三条账）。
 - 生成命令（仓库根目录）：
 
   ```
@@ -44,7 +43,7 @@ sigma/vsigma 按格点交错三分量），验收见任务卡 `docs/tasks/backlo
 |---|---|---|
 | `pbe_spin_cubic5.txt` | 整条管线（每自旋 ∇ρ → σ[3] → libxc nspin=2 → 交叉通量 → 每自旋散度 → v_up/v_down） | 1e-12（FFTW vs numpy pocketfft） |
 | `pbe_spin_cubic5_vacuum.txt` | 同上，5 个格点**两通道**都压到 1e-15（总密度 2e-15 < 1e-14） | 1e-12 + 真空点精确 0 |
-| `pbe_spin_elementwise.txt` | libxc GGA nspin=2 调用契约本身（含 0 / denormal / 阈值邻域 / 全极化点与合成 σ 扫描） | 1e-15（同一 libxc、同一分块边界） |
+| `pbe_spin_elementwise.txt` | libxc GGA nspin=2 调用契约本身（含 0 / denormal / 阈值邻域 / 全极化点与合成 σ 扫描） | 1e-12（`ELEMENTWISE_TOL`；同一 7.2.1 libxc，本机逐位） |
 
 ## 文件格式（token 流，空白分隔）
 
@@ -83,8 +82,8 @@ vsigma <3·npt> ...                         # 每格点交错 [∂/∂σ_uu, ∂
 ## 容差
 
 - 管线：`max|Δ| / max(1, max|期望|) <= 1e-12`（FFTW 与 numpy pocketfft 的舍入差，非逐位）。
-- elementwise：`<= 1e-15`（同一 `libxc.so.9`、同一输入，实测逐位相同；留 1e-15 只为不把
-  future libxc 的求值顺序变动钉成测试失败）。
+- elementwise：`<= 1e-12`（`ELEMENTWISE_TOL`；同一 `libxc.so.15` 7.2.1、同一输入，本机实测
+  逐位相同；1e-12 吸收跨构建 libm 差，仍比漏项/错系数的 O(1e-2..1e0) 小 10 个数量级）。
 
 真空点（`ρ_up + ρ_down <= 1e-14`）的 `exc` 与两个通道的 `vxc` 必须**精确** 0：这是掩码分支
 语义，不是近似。超差先怀疑 σ 的交错排布（分块当交错）、交叉通量系数（σ_uu/σ_dd 的 2 与

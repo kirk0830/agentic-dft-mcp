@@ -24,16 +24,24 @@ cupy 数组时全程留在设备上，ADR-0014/0017）。
 表放在设备上的理由是**显存预算可见**（8 GB 预算）：逐物种槽位（``nspecies`` 倍的
 ``S_κ``/``V_loc,κ``/``ρ_c,κ``/``positions_κ``/``Z_κ``/``D_κ``）随物种数增长，经 :meth:`vram_bytes`
 计入 ``GpuSession.residency_bytes`` 诊断，而不是藏在一块 host 内存里无人记账。
+
+**kb_p 静态 host 快照缓存**（ADR-0080 A1，type-register T016-a）：``kb_p``（SCF 不变的几何派生
+投影子）的 host 快照缓存在显式驻留槽 ``kb_p_host_slots``（逐 k ``(版本键, 只读 numpy 快照)``），
+版本键 ``kb_p_host_version`` 在 setup/rebind/clean/``allocate_kb``/``kb_p`` 设备写入处递增作废；
+跨代复用免每代重传（宿主侧只读快照，不进 device 字节账）。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields as dataclass_fields
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Mapping
 
 import numpy as np
 
 from . import fields
+from .box_fft import reset_box_fft_state
+from .box_spectral import reset_box_spectral_state
+from .kb_cache import invalidate_kb_p_host
+from .stress_tables import SPECIES_TABLES, StressStaging  # noqa: F401（重导出）
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -65,74 +73,6 @@ def kb_column_rank(angular_momenta: NDArray[np.integer], natom: int) -> int:
     return int(natom) * int(total)
 
 
-#: 逐物种应力表名（各物种一槽，长度/宽度可逐物种不同；其余表为全体系共用）。
-SPECIES_TABLES = (
-    "structure_factor",
-    "local_radial",
-    "core_radial",
-    "positions",
-    "valence_charge",
-)
-
-
-@dataclass
-class StressStaging:
-    """应力 staging 表（**cupy device 驻留**，逐表同义于 C++ ``prepare_stress`` 的 E 组）。
-
-    内容由 Python 备料填（``adm.session._stress.init_stress_staging``，经 ``push_stress_*``），
-    消费方是 :mod:`adm.session._gpu.stress` 的七个设备原语（25e-2c：device 上就地消费，
-    核在 :mod:`adm.scf.stress_gpu`）；观测/快照访问器仍经**显式** ``cupy.asnumpy``（禁隐式
-    转换）。这些表计入 :meth:`GpuWorkspace.vram_bytes`（显存预算诊断：逐物种槽位随
-    ``nspecies`` 增长）。
-
-    共用表：``g_cart``/``g_squared``/``vxc_g``（密度行序全网格）与 Ewald/pair 六表。
-    逐物种表（:data:`SPECIES_TABLES`）：``structure_factor``（``S_κ``）/``local_radial``
-    （``V_loc,κ``）/``core_radial``（``ρ_c,κ``，无芯物种留全 0）/``positions``（``(natom_κ, 3)``）/
-    ``valence_charge``（``Z_κ`` 标量槽，长 1）。E 组耦合槽 ``kb_coupling`` 25e-3b 已删
-    （应力核消费驻留逐物种块 ``kb_c_block``）。
-
-    Ewald 三表与 pair 三表**可增长**：C++ 侧按 ``ewald_g_capacity``/``ewald_pair_capacity`` 预分配
-    上界，而 GPU 轨没有对应的计数原语（不复制公式）⇒ 首次 ``push`` 定长，同长后续写只覆盖前缀。
-    """
-
-    alpha: float
-    g_cart: Any
-    g_squared: Any
-    vxc_g: Any
-    structure_factor: list
-    local_radial: list
-    core_radial: list
-    positions: list
-    valence_charge: list
-    ewald_g_cart: Any
-    ewald_g_squared: Any
-    ewald_structure_factor: Any
-    pair_vectors: Any
-    pair_distances: Any
-    pair_charge_products: Any
-
-    def slot(self, name: str, kappa: int = 0) -> Any:
-        """按表名取槽：逐物种表取第 ``kappa`` 项（越界即 ``IndexError``），共用表忽略 ``kappa``。"""
-        table = getattr(self, name)
-        if name not in SPECIES_TABLES:
-            return table
-        key = int(kappa)
-        if not 0 <= key < len(table):
-            raise IndexError(
-                f"应力 staging 表 {name!r} 的物种槽 {key} 越界（allocate_stress 定了 {len(table)} 槽）"
-            )
-        return table[key]
-
-    def nbytes(self) -> int:
-        """本 staging 占用的 device 字节数（``alpha`` 这类标量字段不计）。"""
-        total = 0
-        for field in dataclass_fields(self):
-            value = getattr(self, field.name)
-            items = value if isinstance(value, list) else [value]
-            total += sum(int(getattr(item, "nbytes", 0)) for item in items)
-        return total
-
-
 class GpuWorkspace:
     """一次 SCF 的 device 驻留缓冲 + 就绪记账（不含物理，见模块 docstring）。"""
 
@@ -141,6 +81,9 @@ class GpuWorkspace:
         self.layout = layout
         self.npt = int(layout.npt)
         self._data: dict[str, Any] = {}
+        self._peak_vram_bytes = 0
+        # kb_p 静态 host 快照缓存的版本键（A1，ADR-0080；``_reset_state``/失效点递增）。
+        self.kb_p_host_version = 0
         self._reset_state()
 
     @property
@@ -229,19 +172,28 @@ class GpuWorkspace:
 
         耦合存储 = 逐物种 ``kb_c_block`` 块（25f-4 / 25e-2b，块列偏移 ``kb_c_block_offsets``；
         单一权威，全矩阵槽 25e-3b 已删）。``forces`` 已备料且物种列偏移与总秩一致 ⇒ 保持逐物种
-        划分；否则单块 ``(rank, rank)``；本入口一律清零重划（25f-4a：``prepare_kb`` 重入清零，
-        须重推耦合）。
+        划分；未备料 ``forces`` 时单块 ``(rank, rank)``；本入口一律清零重划（25f-4a：``prepare_kb``
+        重入清零，须重推耦合）。``forces`` 已备料而物种列偏移总秩 != ``rank``（物种划分不匹配）
+        ⇒ **显式抛 ``ValueError``**（MS-C1：与 C++ ``prepare_kb`` 失败时机一致，失败先于状态改动，
+        不静默退化为单块）。
         """
         cupy = self._cupy
         rank = kb_column_rank(angular_momenta, natom)
+        species = self._species_block_offsets()
+        if species and species[-1] != int(rank):
+            raise ValueError(
+                f"allocate_kb: 列秩 {int(rank)} 与 allocate_forces 的物种列偏移总秩 "
+                f"{species[-1]} 不一致（多物种平铺 angular_momenta 须与 allocate_forces 的"
+                " 逐物种通道表同源）"
+            )
         ng_per_k = self.layout.ng_per_k()
         self._per_index("kinetic", [(ng,) for ng in ng_per_k], cupy.float64)
         self._per_index("g_shifted", [(ng, 3) for ng in ng_per_k], cupy.float64)
         self._per_index("kb_p", [(ng, rank) for ng in ng_per_k], cupy.complex128)
+        invalidate_kb_p_host(self)  # 新分配/复用 zero-fill 槽 ⇒ host 快照作废（版本键 +1）
         self.kb_rank = rank
-        species = self._species_block_offsets()
         single = (0, int(rank))
-        offsets = species if species and species[-1] == int(rank) else single
+        offsets = species if species else single
         self._layout_kb_c_blocks(offsets, preserve=False)
         self._ready["kb"] = True
 
@@ -300,7 +252,8 @@ class GpuWorkspace:
         self._ready["rho"] = True
 
     def allocate_potential(self) -> None:
-        """``allocate_potential``：三势独立输入（``vh_g`` / ``vloc_g`` / ``vxc_grid``）+ scratch。"""
+        """``allocate_potential``：三势独立输入（``vh_g`` / ``vloc_g`` / ``vxc_grid``）+ scratch
+        + G6a 长程局域势 G 表槽（``vloc_lr_g``，setup 链 ``init_vloc_lr_g`` 一次填）。"""
         cupy = self._cupy
         npt = self.npt
         self._field("vh_g", npt, cupy.complex128)
@@ -308,6 +261,10 @@ class GpuWorkspace:
         self._field("vxc_grid", npt, cupy.float64)
         self._field("vxc_complex", npt, cupy.complex128)
         self._field("vxc_g", npt, cupy.complex128)
+        self._field("vloc_lr_g", npt, cupy.complex128)
+        # 势组重建 ⇒ vloc_lr_g 槽重建/zero-fill（旧表作废，须 init_vloc_lr_g 重建）
+        self.vloc_lr_ready = False
+        self.vloc_lr_key = 0
         self._ready["potential"] = True
 
     def allocate_forces(
@@ -446,6 +403,39 @@ class GpuWorkspace:
         self.pwproj_column_total = int(sum(self.pwproj_columns_by_species))
         self._ready["pwproj"] = True
 
+    def allocate_boxes(self, arrays: Mapping[str, object]) -> None:
+        """``allocate_boxes``（G1）：盒几何六槽 device 分配/复用 + 一次性下推（setup 期一次）。
+
+        ``arrays`` = CPU ``box_fields`` 产出的六张表（``box_grid_origin/spacing/shape/weights/
+        mask`` + ``box_grid_offsets``）；形状/dtype 沿 CPU（``fields.BOX_GEOMETRY_FIELDS``）。
+        同形槽按 ``_slot`` 语义 zero-fill 复用后整片覆盖写，device 指针不变。
+        """
+        cupy = self._cupy
+        for name in fields.BOX_GEOMETRY_FIELDS:
+            spec = fields.spec_of(name)
+            dtype = np.dtype(spec.dtype)
+            values = np.ascontiguousarray(arrays[name], dtype=dtype)
+            shape = tuple(int(size) for size in values.shape)
+            self._field(name, shape, dtype)
+            self._data[name][...] = cupy.asarray(values)
+        self._ready["boxes"] = True
+
+    def boxes_bytes(self) -> int:
+        """盒几何六槽当前 device 字节数（descriptor 字节入账；未分配为 0）。"""
+        total = 0
+        for name in fields.BOX_GEOMETRY_FIELDS:
+            stored = self._data.get(name)
+            if stored is not None:
+                total += int(stored.nbytes)
+        return total
+
+    # 盒缓存（S1/S2/球表）device 槽的分配/快照/字节记账在 ``_gpu/box_cache.py``（free function；
+    # 本类只持槽位状态 ``box_*_ready``/``box_*_key``/计数，见 ``_reset_state``）。
+
+    def peak_vram_bytes(self) -> int:
+        """本次生命周期内 ``vram_bytes()`` 观测到的峰值（``setup``/``rebind`` 重置）。"""
+        return max(int(self._peak_vram_bytes), int(self.vram_bytes()))
+
     def allocate_stress(self, alpha: float) -> None:
         """``allocate_stress``：应力 staging（**device 驻留**，逐物种槽位，见 :class:`StressStaging`）。
 
@@ -572,6 +562,32 @@ class GpuWorkspace:
         self.pwproj_column_total = 0
         # 应力 staging 是 device 驻留（逐物种槽位）；换几何/重入 setup/clean 一律作废，须重 allocate。
         self.stress: StressStaging | None = None
+        # kb_p host 快照缓存（A1，ADR-0080）：逐 k ``(版本键, host 快照)``；换几何/重 setup/clean
+        # 整批清空并 bump 版本键（槽内容不进 device 字节账：是 host 侧只读快照）。
+        self.kb_p_host_version += 1
+        self.kb_p_host_slots: list[tuple[int, Any]] = []
+        # 盒缓存（G2，S1 样条 / S2 七表 / 独立球表）就绪位 + 内容键 + 构造计数（与 C++ context
+        # 计数器同位：setup/clean 作废，同键重入不增）。
+        self.box_spline_ready = False
+        self.box_table_ready = False
+        self.box_spherical_ready = False
+        self.box_cache_ready = False
+        self.box_species_key = 0
+        self.box_shape_key = 0
+        self.box_spherical_key = 0
+        self.box_spline_build_count = 0
+        self.box_table_build_count = 0
+        self.box_spherical_build_count = 0
+        self.box_cache_scratch_bytes = 0
+        # 长程局域势 G 表（G6a，setup 一次建；setup/clean/allocate_potential 作废，同键重入不增）
+        self.vloc_lr_ready = False
+        self.vloc_lr_key = 0
+        self.vloc_lr_build_count = 0
+        # 盒 FFT plan / NUFFT 窗表状态（G3；setup/clean 作废，同键重入不增计数）。
+        reset_box_fft_state(self)
+        reset_box_spectral_state(self)
+        # 盒求积 device 核（G7）瞬态峰值记账（计数法；随峰值显存位在 setup/clean/rebind 归零）
+        self._peak_vram_bytes = self.box_quadrature_peak_bytes = 0
 
     def release(self) -> None:
         """整批释放（``clean()``）；之后 ``array`` 入口一律 RuntimeError。"""
@@ -644,4 +660,6 @@ class GpuWorkspace:
         for stored in self._data.values():
             items = stored if isinstance(stored, list) else [stored]
             total += sum(int(item.nbytes) for item in items)
-        return total + self.stress_bytes()
+        total += self.stress_bytes()
+        self._peak_vram_bytes = max(int(self._peak_vram_bytes), int(total))
+        return total

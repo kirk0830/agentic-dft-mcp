@@ -9,7 +9,7 @@ KB GEMV；``calc_kb_factorization`` 给出 KB 的 ``P·C·P†`` 分解）。
 正确性判据（任务卡硬门）：``hpsi(ψ) == 稠密 H@ψ``，相对 ~1e-10——容差吸收的是 FFT 舍入与
 GEMV 的结合律差异，**不是**逐位相等。**分项验**（仅动能 / 仅势 / 仅 KB 各对上稠密对应项）是关键：
 三项混在一起时任何一项的错都能被其他项掩盖部分；分项过了才说明 scatter/抗混叠/k 相位/KB 相位
-逐项正确。稠密参照物是 ``run_scf._calc_hamiltonian`` 与 ``kb.calc_kb_operator``（**不改它们**）。
+逐项正确。稠密参照物是 ``driver._calc_hamiltonian`` 与 ``kb.calc_kb_operator``（**不改它们**）。
 """
 
 import sys
@@ -39,7 +39,7 @@ from adm.scf.potential import (  # noqa: E402
     calc_vhartree,
     calc_vloc,
 )
-from adm.scf.run_scf import _calc_hamiltonian, _calc_potential_matrix  # noqa: E402
+from adm.scf.driver import _calc_hamiltonian, _calc_potential_matrix  # noqa: E402
 
 cupy = pytest.importorskip("cupy")
 

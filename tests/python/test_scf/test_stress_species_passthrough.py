@@ -6,11 +6,11 @@
   6 键逐位相同；给出 ⇒ 追加并入（自旋键 ``nspin`` / ``uks`` / ``npol`` /
   ``initial_magnetization``）。
 - :class:`adm.ase.Calculator` 的 ``pp_path`` 多态保留（不再 ``str`` 强转破坏 ``list`` / ``dict``）
-  与 ``input_options`` 透传到 ``run_scf`` 及应力注入点。
+  与 ``input_options`` 透传到 ``run`` 及应力注入点。
 
 期望值来源（**不跑真 SCF**，与 :mod:`test_stress` 的注入核探针同一模式）：
 
-1. 注入核捕获传给 ``run_scf`` 的输入 dict，再经**边界** :func:`adm.scf.input.prepare_input`
+1. 注入核捕获传给 ``run`` 的输入 dict，再经**边界** :func:`adm.scf.input.prepare_input`
    归一化，断言 ``pp_paths`` / ``species_index`` / ``species_symbols`` 与自旋键正确到达。
    这样绕开流级守卫（MS-11 移除），不付 12 次 SCF 的成本。
 2. 抗变异：把正确 dict 人为改回旧缺陷（``str`` 强转多物种 ``pp_path`` / 漏转发自旋键 /
@@ -98,7 +98,7 @@ def run_capture(
         xc="lda_pz",
         pp_path=pp_path,
         strain_step=STRAIN_STEP,
-        run_scf_kernel=capture_kernel(records),
+        run_kernel=capture_kernel(records),
         input_options=input_options,
     )
     assert len(records) == 12  # 6 个 Voigt 分量 × ±h
@@ -163,7 +163,7 @@ def test_calc_stress_default_is_six_keys_and_nspin1():
         xc="lda_pz",
         pp_path=str(PP_PATH),
         strain_step=STRAIN_STEP,
-        run_scf_kernel=capture_kernel(records),
+        run_kernel=capture_kernel(records),
         input_options=None,
     )
     assert baseline.shape == (3, 3)
@@ -196,7 +196,7 @@ def test_calc_stress_rejects_geometry_override():
             cutoff=CUTOFF,
             xc="lda_pz",
             pp_path=mixed_pp_list(),
-            run_scf_kernel=capture_kernel([]),
+            run_kernel=capture_kernel([]),
             input_options={"cell": np.eye(3) * 9.0},
         )
 
@@ -271,10 +271,10 @@ def test_ase_build_input_forwards_spin_keys():
     np.testing.assert_allclose(config["initial_magnetization"], [0.5, -0.5])
 
 
-def install_fake_run_scf(monkeypatch: pytest.MonkeyPatch, seen: dict) -> None:
-    """替换 ``adm.ase.run_scf``：把输入 dict 记进 ``seen``，返回零能量/零力（不跑 SCF）。"""
+def install_fake_run(monkeypatch: pytest.MonkeyPatch, seen: dict) -> None:
+    """替换 ``adm.ase.run``：把输入 dict 记进 ``seen``，返回零能量/零力（不跑 SCF）。"""
 
-    def fake_run_scf(data: dict, **kwargs: object) -> dict:
+    def fake_run(data: dict, **kwargs: object) -> dict:
         seen.update(data)
         return {
             "energy": 0.0,
@@ -282,13 +282,13 @@ def install_fake_run_scf(monkeypatch: pytest.MonkeyPatch, seen: dict) -> None:
             "forces": np.zeros((2, 3), dtype=np.float64),
         }
 
-    monkeypatch.setattr("adm.ase.run_scf", fake_run_scf)
+    monkeypatch.setattr("adm.ase.run", fake_run)
 
 
-def test_ase_forwards_spin_keys_to_run_scf_and_stress(monkeypatch: pytest.MonkeyPatch):
-    """``calculate`` 把同一份 spin 键同时交给 ``run_scf`` 与应力注入点（pp_path 也保持 list）。"""
+def test_ase_forwards_spin_keys_to_run_and_stress(monkeypatch: pytest.MonkeyPatch):
+    """``calculate`` 把同一份 spin 键同时交给 ``run`` 与应力注入点（pp_path 也保持 list）。"""
     seen: dict = {}
-    install_fake_run_scf(monkeypatch, seen)
+    install_fake_run(monkeypatch, seen)
     captured: list[dict] = []
 
     def fake_stress(
@@ -329,7 +329,7 @@ def test_ase_forwards_spin_keys_to_run_scf_and_stress(monkeypatch: pytest.Monkey
 def test_ase_default_does_not_pass_input_options(monkeypatch: pytest.MonkeyPatch):
     """缺省 ``input_options`` 时应力注入点收到旧契约（无该形参也能工作）。"""
     seen: dict = {}
-    install_fake_run_scf(monkeypatch, seen)
+    install_fake_run(monkeypatch, seen)
     captured: list[dict] = []
 
     def old_contract_stress(

@@ -13,7 +13,7 @@
   G 规模 host 计算/快照（``wfc``/``kb_p``/``rho_g``/``stress_g_cart``/``stress_vxc_g``/
   ``stress_structure_factor``）。
 - **staging 期**（scope 6）：``fill_g_cart()`` 把 staging ``g_cart`` 从 forces 组驻留 device
-  ``g_cart`` 槽就地拷入（零 host matmul/push）；``fill_vxc_g(rho_core_grid)`` 在 device 上算
+  ``g_cart`` 槽就地拷入（零 host matmul/push）；``fill_vxc_g(rho_core_grid, front)`` 在 device 上算
   ``ρ_val + ρ_core`` 的 PZ 势并 cuFFT（:mod:`adm.scf.planewave_gpu`）写 staging ``vxc_g``
   （零 host FFT/铺回；GPU 轨 density 实/倒空间行序恒等，故免 ``scatter_rows``/``density_g_rows``）。
 
@@ -24,15 +24,20 @@
 
 **自旋/GGA per-channel 驻留场（25e-2e 路线 (a)）**：``push_spin_density`` / ``push_spin_potential``
 是 SCF 装填点（``accumulate_rho`` / ``_solve_channels`` 后双通道 push），``fill_spin_xc`` 是
-``_stress.spin_xc_term`` 的应力装配上传点——通量/梯度仍由既有 host XC 链（``gga_flux_field``）
-算好，这里只写入驻留槽并把**槽本体 device 数组**交回三原语（零拷贝收缩；禁路线 (b) 重建场）。
+``_stress.spin_xc_term`` 的应力装配上传点。**wave-36/N3b（B4）**：``pbe`` 的通量/梯度改由
+:meth:`GpuStressDevice.gga_flux_field` 在 **device** 上算（device 谱梯度＋device libxc/掩码/
+ζ=0 对称化，:mod:`adm.scf.potential_gga_gpu`，逐式同构 host 同名核），结果直接写驻留槽并交回
+槽本体 device 数组（零 H2D、零 host FFT/libxc）；``lda_pz`` 与 threads/MPI 轨的 host 产场路径
+逐位不变。三原语消费**槽本体 device 数组**（零拷贝收缩；禁路线 (b) 重建场）。
 """
 
 from __future__ import annotations
 
 import numpy as np
 
-from adm.scf import planewave_gpu, stress_gpu
+from adm.scf import planewave_gpu, potential_gga_gpu, stress_gpu
+
+from .._nlcc_guard import _require_nlcc_stress_supported
 
 __all__ = ["GpuStressDevice"]
 
@@ -68,13 +73,16 @@ class GpuStressDevice:
             )
         staging.g_cart[...] = source
 
-    def fill_vxc_g(self, rho_core_grid) -> None:
+    def fill_vxc_g(self, rho_core_grid, front=None) -> None:
         """staging ``vxc_g``（NLCC 自变量）设备就地填：``ρ_val + ρ_core`` 的 PZ 势 + cuFFT。
 
         复用 :func:`adm.scf.stress_gpu.calc_lda_pz`（device 泛函核，无第二套公式）与
         :func:`adm.scf.planewave_gpu.fft_grid_to_g`（cuFFT）；``rho_core_grid`` 是 caller-owned
         C-order 芯密度（一次性下推）。GPU 轨 density 行序恒等 ⇒ 免 ``scatter_rows``/gather。
+        ``front`` 是调用方持有的 facade/前端口（run 级守卫状态槽所在）；本 face/impl 不另存
+        状态。入口先过 NLCC 应力守卫（nspin=2 / 非 ``lda_pz`` 拒，I55c）。
         """
+        _require_nlcc_stress_supported(front, "fill_vxc_g")
         session = self._session
         workspace, staging = session._stress_context()
         cupy = workspace.cupy
@@ -104,14 +112,41 @@ class GpuStressDevice:
         """SCF 装填点：双通道完整 ``v_xc`` ``(npt, 2)`` → 驻留 ``vxc_spin``（``_solve_channels`` 后）。"""
         self._store_spin_field("vxc_spin", vxc_spin)
 
+    def gga_flux_field(self, rho_spin):
+        """GGA（PBE）通量场与每通道梯度：**device 侧**从密度求（wave-36/N3b，B4）。
+
+        与共享驱动层 host 路径 :func:`adm.scf.stress_xc_spin.gga_flux_field` **逐式同构**
+        （同一批 σ/coupling/掩码/ζ=0 对称化 helper 的 device 对物），差别只在执行侧：谱梯度、
+        σ、libxc device 求值与 coupling 全在设备（:mod:`adm.scf.potential_gga_gpu`），**无 host
+        FFT、无 host libxc**；全网格 G 取驻留 ``grid_g_cart`` 槽（setup 一次下推）。
+
+        ``rho_spin`` 是 caller 的 host ``(npt, nspin)`` 价密度（``stress_state`` 口径，一次性下推
+        —— 与既有 ``fill_spin_xc`` 上传同类的显式入参，非冗余快照）。返回 ``(gradient, flux)``
+        **device 数组**，形状与 host ``gga_flux_field`` 同形 ``(npt, nspin, 3)``；驻留槽由
+        :meth:`fill_spin_xc` 写（设备数组就地写槽，零 H2D）。
+        """
+        session = self._session
+        workspace = session._open_workspace()
+        density = np.asarray(rho_spin, dtype=np.float64)
+        if density.ndim != 2 or int(density.shape[-1]) not in (1, 2):
+            raise ValueError(
+                f"rho_spin 必须是 (npt, nspin ∈ {{1, 2}})，实际 {density.shape}"
+            )
+        grid_shape = tuple(int(axis) for axis in workspace.layout.grid_shape)
+        return potential_gga_gpu.gga_flux_field(
+            workspace.cupy.asarray(density), workspace.array("grid_g_cart"), grid_shape
+        )
+
     def fill_spin_xc(self, vxc_spin, rho_spin, flux=None, gradient=None):
         """应力装配上传点：per-channel 场 → 驻留槽，返回 **驻留槽 device 数组本体**。
 
         ``vxc_spin``/``rho_spin`` 形如 ``(npt, 2)``（nspin=1 已做 ζ=0 两通道视图）；``flux`` /
         ``gradient`` 为 ``None``（LDA）或 ``(npt, 3)``（nspin=1 GGA）/``(npt, 2, 3)``（nspin=2 GGA）
-        ——由共享驱动层的既有 host ``gga_flux_field`` 算好后在此上传（零 host 重算、无第二套公式）。
-        返回值按 :func:`adm.session._stress.spin_xc_terms` 的形参序 ``(vxc, rho, flux, gradient)``
-        交回，供三原语零拷贝消费（驻留场由 session 层供，原语层场入参签名不变）。
+        ——可由共享驱动层的 host ``gga_flux_field`` 算好后在此上传，或（GPU 轨 pbe，wave-36/N3b）
+        由 :meth:`gga_flux_field` 在 device 上算好直接给**设备数组**（零 H2D，:meth:`_store_spin_field`
+        按设备数组就地写槽）。返回值按 :func:`adm.session._stress.spin_xc_terms` 的形参序
+        ``(vxc, rho, flux, gradient)`` 交回，供三原语零拷贝消费（驻留场由 session 层供，原语层
+        场入参签名不变）。
         """
         potential = self._store_spin_field("vxc_spin", vxc_spin)
         density = self._store_spin_field("rho_spin_grid", rho_spin)
@@ -129,12 +164,30 @@ class GpuStressDevice:
         return potential, density, flux_device, gradient_device
 
     def _store_spin_field(self, name: str, values):
-        """写 forces 组自旋/GGA 驻留槽（形状按场语义守卫；槽形随 nspin 变时重分配）。"""
+        """写 forces 组自旋/GGA 驻留槽（形状按场语义守卫；槽形随 nspin 变时重分配）。
+
+        host numpy 输入显式上传；**cupy 设备数组**输入就地写槽（D2D，零 host 往返——
+        :meth:`gga_flux_field` 的 device 产场走这条路）。
+        """
         workspace = self._session._open_workspace()
         workspace.require("forces")
         npt = int(workspace.npt)
-        array = np.asarray(values, dtype=np.float64)
         allowed = ((npt, 2),) if name in ("rho_spin_grid", "vxc_spin") else ((npt, 3), (npt, 2, 3))
+        if isinstance(values, workspace.cupy.ndarray):
+            shape = tuple(int(size) for size in values.shape)
+            if shape not in allowed:
+                raise ValueError(
+                    f"{name} 的形状必须是 "
+                    + " 或 ".join(str(item) for item in allowed)
+                    + f"，实际 {shape}"
+                )
+            target = workspace.array(name)
+            if tuple(target.shape) != shape:
+                workspace.reshape_field(name, shape)
+                target = workspace.array(name)
+            target[...] = values
+            return target
+        array = np.asarray(values, dtype=np.float64)
         if array.shape not in allowed:
             raise ValueError(
                 f"{name} 的形状必须是 "

@@ -344,8 +344,9 @@ EwaldStatus select_ewald_alpha(double charge_total, double g_max, double& alpha_
     }
     double alpha = ALPHA_INITIAL;
     while (true) {
+        // 浮点累减会让最后一步 0.20−0.10 落到 0.0999…<0.10：把边界档钳回字面值再评估。
         if (alpha < ALPHA_MINIMUM) {
-            return EwaldStatus::ALPHA_NOT_FOUND;
+            alpha = ALPHA_MINIMUM;
         }
         const double tail = std::erfc(g_max / (2.0 * std::sqrt(alpha)));
         const double error =
@@ -353,6 +354,9 @@ EwaldStatus select_ewald_alpha(double charge_total, double g_max, double& alpha_
         if (error < ERROR_TOLERANCE) {
             alpha_result = alpha;
             return EwaldStatus::OK;
+        }
+        if (alpha == ALPHA_MINIMUM) {
+            return EwaldStatus::ALPHA_NOT_FOUND;
         }
         alpha -= ALPHA_STEP;
     }

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cassert>
+#include <stdexcept>
+#include <string>
 
 #include "adm/core/buffer.h"
 #include "adm/fft/fft_kernel.h"
@@ -38,14 +40,21 @@ void require_prepared(const CpuCalculationContext& context, std::size_t ik,
 } // namespace
 
 DavidsonStatus context_eigensolve(CpuCalculationContext& context, std::size_t ik, std::size_t nband,
-                                  double energy_tolerance, std::size_t max_iterations,
-                                  std::size_t expansion_factor, std::size_t max_subspace,
-                                  std::span<bool> converged, std::size_t& niter) {
+                                  double energy_tolerance, double residual_tolerance,
+                                  std::size_t max_iterations, std::size_t expansion_factor,
+                                  std::size_t max_subspace, std::span<bool> converged,
+                                  std::span<double> residual_norms, std::size_t& niter,
+                                  std::string_view strategy, bool kb_spherical,
+                                  BoxHpsiLayout box_layout) {
+    if (strategy != "canonical" && strategy != "box") {
+        throw std::invalid_argument("context_eigensolve: 未知 strategy=" + std::string(strategy));
+    }
     require_prepared(context, ik, "context_eigensolve");
     assert(nband == context.nband() && "nband 与 prepare_eigensolve 不一致");
     assert(expansion_factor == context.expansion_factor() &&
            "expansion_factor 与 prepare_eigensolve 不一致（工作区尺寸）");
     assert(converged.size() == nband && "converged 是 caller out span（长度 nband）");
+    assert(residual_norms.size() == nband && "residual_norms 是 caller out span（长度 nband）");
 
     const PlanewaveParallelMapping& map = context.map_wave(ik);
     const std::size_t ng_w = map.ngmax;
@@ -63,13 +72,20 @@ DavidsonStatus context_eigensolve(CpuCalculationContext& context, std::size_t ik
     // 闭包捕获 caller-owned per-k 上下文，寿命限于本次 davidson 调用（构造一次小堆分配，
     // 21 形参超 SBO；零分配门以 free-chain 同口径为基线）。
     Buffer<Complex>& band_potential = context.band_potential();
-    DavidsonApplier apply_h = make_hpsi_applier(
-        context.comm(), context.partition_wave(), map, context.ngrid_x(), context.ngrid_y(),
-        context.ngrid_z(), context.stick_columns_wave(), context.kinetic(ik),
-        context.potential_grid(), context.kb_p(ik), context.kb_rank(), context.kb_c_block_views(),
-        context.kb_c_block_offsets(), context.volume(), context.slab_work(),
-        context.stick_work_wave(), context.send_buf(), context.recv_buf(), context.plans_wave(),
-        span_of(band_potential), span_of(context.kb_overlap()), span_of(context.kb_projected()));
+    DavidsonApplier apply_h;
+    if (strategy == "box") {
+        apply_h = make_box_hpsi_applier(context, ik, kb_spherical, std::move(box_layout));
+    } else {
+        apply_h = make_hpsi_applier(
+            context.comm(), context.partition_wave(), map, context.ngrid_x(), context.ngrid_y(),
+            context.ngrid_z(), context.stick_columns_wave(), context.kinetic(ik),
+            context.potential_grid(), context.kb_p(ik), context.kb_rank(),
+            context.kb_c_block_views(), context.kb_c_block_offsets(), context.volume(),
+            context.slab_work(), context.stick_work_wave(), context.send_buf(), context.recv_buf(),
+            context.plans_wave(), context.validate_taken_wave(), context.validate_locals_wave(),
+            context.validate_counts_wave(), span_of(band_potential), span_of(context.kb_overlap()),
+            span_of(context.kb_projected()));
+    }
 
     const DavidsonApplier apply_s; // 空 = S = I（NCPP）：spsi/spsi_rotated 须 0×0
     const DenseMatrix psi_init(nband, ng_w, ng_w, front);
@@ -85,16 +101,23 @@ DavidsonStatus context_eigensolve(CpuCalculationContext& context, std::size_t ik
     std::span<double> real_work(context.real_work().data(), context.real_work().size());
     const DavidsonStatus status = davidson(
         context.comm(), apply_h, apply_s, psi_init, nband, context.kinetic(ik), energy_tolerance,
-        max_iterations, expansion_factor, max_subspace, psi, hpsi, spsi, correction, psi_rotated,
-        hpsi_rotated, spsi_rotated, context.evals(ik), converged, niter, subspace_work, real_work);
-    if (status == DavidsonStatus::OK) {
-        context.accept_wfc(ik); // 末轮 RR 的 Ritz 矢量已写进 back，OK 才提升为 front
+        residual_tolerance, max_iterations, expansion_factor, max_subspace, psi, hpsi, spsi,
+        correction, psi_rotated, hpsi_rotated, spsi_rotated, context.evals(ik), converged,
+        residual_norms, niter, subspace_work, real_work);
+    if (status == DavidsonStatus::OK || status == DavidsonStatus::NOT_CONVERGED) {
+        // 末轮 RR 的 Ritz 矢量已写进 back：OK 收敛 / NOT_CONVERGED 未收敛但仍是末轮最佳估计
+        // （如实暴露、调用方自决）；其余失败态不提升，front 保持原猜。
+        context.accept_wfc(ik);
     }
     return status;
 }
 
 void context_hpsi(CpuCalculationContext& context, std::size_t ik, const DenseMatrix& psi_borrowed,
-                  DenseMatrix& result_borrowed) {
+                  DenseMatrix& result_borrowed, std::string_view strategy, bool kb_spherical,
+                  BoxHpsiLayout box_layout) {
+    if (strategy != "canonical" && strategy != "box") {
+        throw std::invalid_argument("context_hpsi: 未知 strategy=" + std::string(strategy));
+    }
     require_prepared(context, ik, "context_hpsi");
     const std::size_t nband = psi_borrowed.rows();
     const std::size_t ng_w = context.map_wave(ik).ngmax;
@@ -104,14 +127,21 @@ void context_hpsi(CpuCalculationContext& context, std::size_t ik, const DenseMat
     assert(result_borrowed.rows() == nband && result_borrowed.cols() == ng_w &&
            result_borrowed.ld() == result_borrowed.cols() && "result 须同形紧凑");
 
-    hpsi(context.comm(), context.partition_wave(), context.map_wave(ik), context.ngrid_x(),
-         context.ngrid_y(), context.ngrid_z(), context.stick_columns_wave(),
-         {psi_borrowed.data(), nband * ng_w}, nband, context.kinetic(ik), context.potential_grid(),
-         context.kb_p(ik), context.kb_rank(), context.kb_c_block_views(),
-         context.kb_c_block_offsets(), context.volume(), {result_borrowed.data(), nband * ng_w},
-         context.slab_work(), context.stick_work_wave(), context.send_buf(), context.recv_buf(),
-         context.plans_wave(), span_of(context.band_potential()), span_of(context.kb_overlap()),
-         span_of(context.kb_projected()));
+    if (strategy == "box") {
+        auto apply_h = make_box_hpsi_applier(context, ik, kb_spherical, std::move(box_layout));
+        apply_h(psi_borrowed, result_borrowed);
+    } else {
+        hpsi(context.comm(), context.partition_wave(), context.map_wave(ik), context.ngrid_x(),
+             context.ngrid_y(), context.ngrid_z(), context.stick_columns_wave(),
+             {psi_borrowed.data(), nband * ng_w}, nband, context.kinetic(ik),
+             context.potential_grid(), context.kb_p(ik), context.kb_rank(),
+             context.kb_c_block_views(), context.kb_c_block_offsets(), context.volume(),
+             {result_borrowed.data(), nband * ng_w}, context.slab_work(),
+             context.stick_work_wave(), context.send_buf(), context.recv_buf(),
+             context.plans_wave(), context.validate_taken_wave(), context.validate_locals_wave(),
+             context.validate_counts_wave(), span_of(context.band_potential()),
+             span_of(context.kb_overlap()), span_of(context.kb_projected()));
+    }
 }
 
 RayleighRitzStatus context_rayleigh_ritz(CpuCalculationContext& context, std::size_t ik,
@@ -158,17 +188,20 @@ void context_rho_from_wfc(CpuCalculationContext& context, std::size_t ik,
                       context.ngrid_x(), context.ngrid_y(), context.ngrid_z(),
                       context.stick_columns_wave(), wfc_borrowed, occupation, context.volume(),
                       context.rho_grid(), context.slab_work(), context.stick_work_wave(),
-                      context.send_buf(), context.recv_buf(), context.plans_wave());
+                      context.send_buf(), context.recv_buf(), context.plans_wave(),
+                      context.validate_taken_wave(), context.validate_locals_wave(),
+                      context.validate_counts_wave());
 }
 
 void context_potential_grid(CpuCalculationContext& context) {
     assert(context.potential_ready() && "context_potential_grid 须先 prepare_potential");
-    calc_potential_grid(context.comm(), context.partition_density(), context.map_density(),
-                        context.ngrid_x(), context.ngrid_y(), context.ngrid_z(),
-                        context.stick_columns_density(), context.vh_g(), context.vxc_grid(),
-                        context.vloc_g(), context.potential_grid(), context.vxc_complex(),
-                        context.vxc_g(), context.slab_work(), context.stick_work_density(),
-                        context.send_buf(), context.recv_buf(), context.plans_density());
+    calc_potential_grid(
+        context.comm(), context.partition_density(), context.map_density(), context.ngrid_x(),
+        context.ngrid_y(), context.ngrid_z(), context.stick_columns_density(), context.vh_g(),
+        context.vxc_grid(), context.vloc_g(), context.potential_grid(), context.vxc_complex(),
+        context.vxc_g(), context.slab_work(), context.stick_work_density(), context.send_buf(),
+        context.recv_buf(), context.plans_density(), context.validate_taken_density(),
+        context.validate_locals_density(), context.validate_counts_density());
 }
 
 void context_grid_to_g(CpuCalculationContext& context,
@@ -183,7 +216,8 @@ void context_grid_to_g(CpuCalculationContext& context,
                   context.ngrid_x(), context.ngrid_y(), context.ngrid_z(),
                   context.stick_columns_density(), field_grid, field_g, context.slab_work(),
                   context.stick_work_density(), context.send_buf(), context.recv_buf(),
-                  context.plans_density());
+                  context.plans_density(), context.validate_taken_density(),
+                  context.validate_locals_density(), context.validate_counts_density());
 }
 
 void context_g_to_grid(CpuCalculationContext& context,
@@ -198,7 +232,8 @@ void context_g_to_grid(CpuCalculationContext& context,
                   context.ngrid_x(), context.ngrid_y(), context.ngrid_z(),
                   context.stick_columns_density(), field_g, field_grid, context.slab_work(),
                   context.stick_work_density(), context.send_buf(), context.recv_buf(),
-                  context.plans_density());
+                  context.plans_density(), context.validate_taken_density(),
+                  context.validate_locals_density(), context.validate_counts_density());
 }
 
 // ---- T3c：forces 驻留绑定（纯提取参数 + 刷新 per-k span 表 → 既有核） -----------------------
@@ -253,11 +288,13 @@ ForcesStatus context_forces(CpuCalculationContext& context,
         wfc_views, occupations_by_k, shifted_views, kweights, context.forces_grid_scratch(),
         context.forces_field_g(), context.forces_g_cart(), context.forces_g_squared(),
         context.forces_kinetic(), context.slab_work(), context.stick_work_density(),
-        context.send_buf(), context.recv_buf(), context.plans_density(), context.force_work(),
-        context.force_component(), context.masked_positions(), context.ewald_g_cart(),
-        context.ewald_g_squared(), context.ewald_charge_structure_factor(),
-        context.kb_force_projection_local(), context.kb_force_projection(),
-        context.kb_force_gradient_local(), context.kb_force_gradient(), force_result);
+        context.send_buf(), context.recv_buf(), context.plans_density(),
+        context.validate_taken_density(), context.validate_locals_density(),
+        context.validate_counts_density(), context.force_work(), context.force_component(),
+        context.masked_positions(), context.ewald_g_cart(), context.ewald_g_squared(),
+        context.ewald_charge_structure_factor(), context.kb_force_projection_local(),
+        context.kb_force_projection(), context.kb_force_gradient_local(),
+        context.kb_force_gradient(), force_result);
 }
 
 // ---- T3c-4b：stress 驻留绑定（纯提取参数 → 既有核；无 k 循环、无 fusion）----------------------

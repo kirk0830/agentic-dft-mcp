@@ -141,6 +141,16 @@ file kb_from_pwproj_request.bin
 sha256 04a02f179a01d60f19fec9303c2488b6976e051fce49516f0bcb87be3b19fbe1
 field u32 0
 end
+case prepare_mask_radial_request
+op 0x0130
+kind request
+file prepare_mask_radial_request.bin
+sha256 7d2ebabf39f98f65dd6af43ff9d662cb9c2d9ea1db2777a1ca820755fb81c12d
+field u32 2
+field ragged 2
+item int32 1 1 200
+item int32 1 1 150
+end
 case clean_request
 op 0x0107
 kind request
@@ -151,13 +161,14 @@ case eigensolve_request
 op 0x0200
 kind request
 file eigensolve_request.bin
-sha256 7fcfda630f3be18b64db1a579321cc8c7ae3f9157b6074512b372749d8c54f9f
+sha256 20bd0c5a0e40fb05b430f7db249977f66fee5046d478fa3c2515bec684e3bd10
 field u32 0
 field u32 8
 field f64 1e-10
 field u32 100
 field u32 2
 field u32 40
+field f64 1e-06
 end
 case hpsi_request_explicit
 op 0x0201
@@ -358,15 +369,68 @@ field ragged 2
 item float64 1 2 1.0 2.0
 item float64 1 1 3.0
 end
+case fetch_field_request_mask_radial
+op 0x0301
+kind request
+file fetch_field_request_mask_radial.bin
+sha256 eee33fffa546bdf4e6927eb86eb32e6f0d7a5355e03edb62ada92ea42723d2ba
+field u16 48
+field i32 1
+end
+case push_field_request_mask_radial
+op 0x0302
+kind request
+file push_field_request_mask_radial.bin
+sha256 16905bb05585e7fd9a502f45cd99d31bfb7ec854e8b9ea6d95d5d451fab90209
+field u16 48
+field i32 1
+field ragged 2
+item float64 1 2 0.5 0.25
+item float64 1 2 0.5 0.25
+end
+case slab_to_box_request
+op 0x0230
+kind request
+file slab_to_box_request.bin
+sha256 334a13076783a33948c0b2fb170208eaff8de1bcfdce6f2207deb1d39a5113c4
+field array int64 1 3 0 2 3
+field array int32 1 3 0 1 0
+field array int64 1 3 5 7 2
+field array complex128 1 4 1.0 0.0 2.0 1.0 -0.5 0.5 3.0 -2.0
+end
+case box_to_slab_request
+op 0x0231
+kind request
+file box_to_slab_request.bin
+sha256 1ce7b23952b09b1449fa6e01cf2fe7733139d142367421c73ba0761675596fae
+field array int64 1 3 0 2 3
+field array int32 1 3 0 1 0
+field array int64 1 3 5 7 2
+field ragged 2
+item complex128 1 2 1.0 0.0 2.0 1.0
+item complex128 1 1 -0.5 0.5
+end
 case eigensolve_reply
 op 0x0200
 kind reply
 file eigensolve_reply.bin
-sha256 9dc6eedc028e9d7c3cbf8d2e75afec7639a277f8ac8318102801e4e7929ad997
+sha256 8a720ec31645c6381d808c9706766129f66b624377154f316d32eec2bb235709
 status 0
 message
 field array bool 1 8 1 1 0 1 0 1 1 1
 field u64 23
+field array float64 1 8 4.2e-07 6.1e-07 0.03 5.5e-07 0.11 7.3e-07 8.8e-07 9.9e-07
+end
+case eigensolve_reply_not_converged
+op 0x0200
+kind reply
+file eigensolve_reply_not_converged.bin
+sha256 e5304296f1ef22282e2f6c74203b320395904a9b257809f21a11486485fb7de6
+status 7
+message
+field array bool 1 8 1 0 0 1 0 0 1 1
+field u64 100
+field array float64 1 8 4.2e-07 0.02 0.05 6e-07 0.033 0.081 9e-07 7e-07
 end
 case rayleigh_ritz_reply
 op 0x0202
@@ -431,6 +495,26 @@ status 0
 message
 field ragged 0
 end
+case slab_to_box_reply
+op 0x0230
+kind reply
+file slab_to_box_reply.bin
+sha256 9356d0fff3c865516ca461e18fbb27ef18c2431783b6881405c52bf6bfda7c3f
+status 0
+message
+field ragged 2
+item complex128 1 2 1.0 0.0 2.0 1.0
+item complex128 1 1 -0.5 0.5
+end
+case box_to_slab_reply
+op 0x0231
+kind reply
+file box_to_slab_reply.bin
+sha256 3e9c333b338429d639c626b017d1b266d65ef55ab3df1c2335eb72aab974b419
+status 0
+message
+field array complex128 1 4 1.0 0.0 2.0 1.0 -0.5 0.5 3.0 -2.0
+end
 case eigensolve_reply_error
 op 0x0200
 kind reply
@@ -443,11 +527,11 @@ case exec_sequence_request
 op 0x0220
 kind request
 file exec_sequence_request.bin
-sha256 3f2a253819256a9dce1e5718fdab43bcc46af084e4caa294803de669fd90a034
+sha256 6fa808b3a3c773ad0d9fb6b9f5484faa4ae63f811a809147495c4dcb0871922b
 field sequence 3
 blob 0x0203 9100
 blob 0x0205 90
-blob 0x0200 960008cb3ddb7cdfd9d7bdbb640228
+blob 0x0200 970008cb3ddb7cdfd9d7bdbb640228cb3eb0c6f7a0b5ed8d
 end
 case exec_sequence_request_empty
 op 0x0220
@@ -460,13 +544,13 @@ case exec_sequence_reply
 op 0x0220
 kind reply
 file exec_sequence_reply.bin
-sha256 7b7923419c189d3e683c30ba4277ef47057048802bcc0a8566e958e4bad72e4b
+sha256 665ab8d035fa7896d1e28830a5fe6b668a4accc6b59333f6f9886f385b42274b
 status 0
 message
 field results 3
 blob 9100
 blob 9100
-blob 9300c71401050101000800000000000000010100010001010117
+blob 9400c71401050101000800000000000000010100010001010117c74c010001010008000000000000000cb8df888b2f9c3ea745962fdc77a43eb81e85eb51b89e3f82b861ca7674a23e295c8fc2f528bc3ff25ffff9a67ea83ed0c002772487ad3e758cf182049cb03e
 end
 case exec_sequence_reply_empty
 op 0x0220

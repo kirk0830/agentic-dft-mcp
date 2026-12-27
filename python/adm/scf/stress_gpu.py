@@ -26,8 +26,10 @@ G 规模 host↔device 往返**（ADR-0053 D1）；只有小归约量（(3, 3) �
   atom 升序 → projector/ζ 升序）就地组装；消费**驻留 P**（不重算 β̂，路线 (b)）。
 - :func:`calc_kb_overlap` / :func:`calc_bilinear`（G6）：``becp = c†P`` 与
   ``Σ_ab C_ab·conj(x_a)·y_b`` 的 device matmul 收缩。
-- :func:`calc_xc` 内含 :func:`calc_lda_pz`（PZ LDA 泛函的 cupy 逐点式，常量取自
-  :mod:`adm.scf.potential`；**无布尔 mask 动态形状**，分支用 ``cupy.where`` 合并）。
+- :func:`calc_xc` 内含 :func:`calc_lda_pz`（PZ LDA 泛函的 cupy 逐点式，**单一实现同居**
+  :mod:`adm.scf.potential_gpu`，本模块重导出以免破坏既有调用方；**无布尔 mask 动态形状**，
+  分支用 ``cupy.where`` 合并）。自旋分辨 XC **势**核 :func:`adm.scf.potential_gpu.calc_lda_pz_spin`
+  亦在该模块（共线 LSDA，末轴通道）。
 
 **自旋 / GGA 三核**在同族姊妹模块 :mod:`adm.scf.stress_spin_gpu`（25e-2e，ADR-0028 尺寸门拆分；
 公式权威 = 冻结的 :mod:`adm.scf.stress_xc_spin`）——本模块保持七项主场核的单一职责。
@@ -46,7 +48,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from . import potential
+from .potential_gpu import calc_lda_pz
 from .pwproj_gpu import (
     SBT_CHUNK,
     calc_radial_bessel_transform,
@@ -449,51 +451,6 @@ def calc_hartree(
     weights[...] = cupy.where(nonzero, COULOMB_FACTOR * magnitude / safe**2, 0.0)
     matrix = _strain_flux(weights, vectors) - cupy.eye(3) * energy / float(volume)
     return cupy.asnumpy(matrix), float(cupy.asnumpy(energy))
-
-
-def calc_lda_pz(density: cp.ndarray) -> tuple[cp.ndarray, cp.ndarray]:
-    """LDA-PZ 泛函的 device 逐点式（``(ε_xc, v_xc)``；常量取自 :mod:`adm.scf.potential`）。
-
-    同 :func:`adm.scf.potential.calc_exc_vxc_lda_pz` 逐式同构；真空（``ρ ≤ 1e-14``）置零、
-    ``rs < 1`` / ``rs ≥ 1`` 两支用 ``cupy.where`` 合并（无布尔 mask 动态形状）。
-    """
-    cupy = _import_cupy()
-    values = cupy.asarray(density, dtype=cupy.float64)
-    occupied = values > 1e-14
-    safe_rho = cupy.where(occupied, values, 1.0)
-    rs = (3.0 / (4.0 * np.pi * safe_rho)) ** (1.0 / 3.0)
-    exchange_energy = -0.75 * (3.0 / np.pi) ** (1.0 / 3.0) * safe_rho ** (1.0 / 3.0)
-    exchange_potential = 4.0 / 3.0 * exchange_energy
-    low = rs < 1.0
-    rs_low = cupy.where(low, rs, 1.0)
-    log_rs = cupy.log(rs_low)
-    correlation_low = (
-        potential._PZ_A * log_rs
-        + potential._PZ_B
-        + potential._PZ_C * rs_low * log_rs
-        + potential._PZ_D * rs_low
-    )
-    potential_low = (
-        potential._PZ_A * log_rs
-        + (potential._PZ_B - potential._PZ_A / 3.0)
-        + (2.0 / 3.0) * potential._PZ_C * rs_low * log_rs
-        + (2.0 * potential._PZ_D - potential._PZ_C) / 3.0 * rs_low
-    )
-    rs_high = cupy.where(low, 1.0, rs)
-    sqrt_high = cupy.sqrt(rs_high)
-    denominator = 1.0 + potential._PZ_BETA1 * sqrt_high + potential._PZ_BETA2 * rs_high
-    correlation_high = potential._PZ_GAMMA / denominator
-    potential_high = (
-        correlation_high
-        * (1.0 + (7.0 / 6.0) * potential._PZ_BETA1 * sqrt_high
-           + (4.0 / 3.0) * potential._PZ_BETA2 * rs_high)
-        / denominator
-    )
-    correlation_energy = cupy.where(low, correlation_low, correlation_high)
-    correlation_potential = cupy.where(low, potential_low, potential_high)
-    exc = cupy.where(occupied, exchange_energy + correlation_energy, 0.0)
-    vxc = cupy.where(occupied, exchange_potential + correlation_potential, 0.0)
-    return exc, vxc
 
 
 def calc_xc(rho_grid: cp.ndarray | np.ndarray, volume: float) -> tuple[np.ndarray, float]:

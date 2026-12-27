@@ -3,8 +3,10 @@
 #include <complex>
 #include <cstddef>
 #include <span>
+#include <string_view>
 
 #include "adm/binding/cpu_calculation_context.h"
+#include "adm/scf/box_hamiltonian.h"
 #include "adm/scf/davidson.h"
 #include "adm/scf/dense_matrix.h"
 #include "adm/scf/forces.h"
@@ -21,17 +23,23 @@ namespace adm {
 // 一次 block Davidson 本征求解（内部 = make_hpsi_applier + davidson，无暖启动编排）。
 //   psi_init = wfc(ik) 借用视图（nband × ng_w(ik)）；psi_rotated = wfc_back(ik)；
 //   evals → evals(ik)；apply_s 空（S = I，spsi/spsi_rotated 为 0×0）。
-//   仅 OK 才交换 ping-pong（accept_wfc）；converged/niter 是 caller out（不驻留 converged，
-//   Buffer<bool> 不可用）。须先 setup + prepare_eigensolve + prepare_kb。
+//   OK 与 NOT_CONVERGED 都交换 ping-pong（accept_wfc）：两种状态下 back 里的 Ritz 矢量都是末轮
+//   有效结果（NOT_CONVERGED 只是如实标志，不是失败）；其余非 OK 才保持 front 不动。
+//   converged/residual_norms/niter 是 caller out（不驻留 converged，Buffer<bool> 不可用）。
+//   须先 setup + prepare_eigensolve + prepare_kb。
 DavidsonStatus context_eigensolve(CpuCalculationContext& context, std::size_t ik, std::size_t nband,
-                                  double energy_tolerance, std::size_t max_iterations,
-                                  std::size_t expansion_factor, std::size_t max_subspace,
-                                  std::span<bool> converged, std::size_t& niter);
+                                  double energy_tolerance, double residual_tolerance,
+                                  std::size_t max_iterations, std::size_t expansion_factor,
+                                  std::size_t max_subspace, std::span<bool> converged,
+                                  std::span<double> residual_norms, std::size_t& niter,
+                                  std::string_view strategy = "canonical",
+                                  bool kb_spherical = false, BoxHpsiLayout box_layout = {});
 
 // 独立 Hψ 作用（暖启动 RR 路径与通用原语用）：coefficients = psi_borrowed，覆盖写 result。
 // result 通常取 hpsi_apply() 驻留缓冲的借用视图；两者须紧凑 (nband, ng_w(ik))。
 void context_hpsi(CpuCalculationContext& context, std::size_t ik, const DenseMatrix& psi_borrowed,
-                  DenseMatrix& result_borrowed);
+                  DenseMatrix& result_borrowed, std::string_view strategy = "canonical",
+                  bool kb_spherical = false, BoxHpsiLayout box_layout = {});
 
 // 独立一次 Rayleigh-Ritz（暖启动判定用）：psi = wfc(ik)、hpsi = hpsi_apply()（调用方先
 // context_hpsi）；psi_rotated → wfc_back(ik)、hpsi_rotated → hpsi_rotated() 驻留缓冲。
@@ -192,8 +200,10 @@ void context_pwproj(CpuCalculationContext& context, std::size_t ik);
 // ---- wave-14/25d-1：KB 序 P 就地算（消费 F 组 pwproj 输出 → 列序置换写既有 kb_p）----
 // 一步完成「pwproj 驻留侧算 P + 列序置换写 kb_p(ik)」：调 context_pwproj（**覆盖写**
 // pwproj_p(ik)）后按 prepare_kb_from_pwproj 驻留的置换表把列重排进 kb_p(ik)（**纯索引重排，
-// 无新数值**，数值只来自既有 calc_pwproj）。KB 列序 = kb.h:93-98（物种 κ 块升序 → l → m →
-// 该物种原子 → 投影子）；pwproj 列序 = (l,ζ) → m → 全部原子。
+// 无新数值**，数值只来自既有 calc_pwproj）。KB 列序语义落点 = cpu_calculation_context.h:
+// 378-395（列序置换备料：置换表由 Python 显式给出，禁 C++ 复原列序 walk）＋ Python
+// `AtomicRadialFlattenedMapping.pwproj_column_indices()`（`_atomic_radial_mapping.py:34`）：
+// 物种 κ 块升序 → l → m → 该物种原子 → 投影子；pwproj 列序 = (l,ζ) → m → 全部原子。
 // **C（D_ij 耦合）不在本原语**：rank² 小表由 Python 组装 push（ADR-0053 D1 允许小规模下行）。
 // 守卫：setup + kb_ready + forces_ready + pwproj_ready + kb_from_pwproj_ready + ik < nk()。
 // 空球（ng_w(ik) == 0）/ 零秩（kb_rank() == 0）是合法退化：不写、不崩。scratch 全用 F 组

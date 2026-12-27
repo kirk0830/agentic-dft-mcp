@@ -16,7 +16,7 @@ from adm.scf import (
     calc_structure_factor,
     calc_vhartree,
     fft_g_to_grid,
-    run_scf,
+    run,
 )
 
 from .conftest import DATA_DIR, si_input
@@ -65,13 +65,13 @@ def test_calc_rho_from_core_is_partial_core_unnormalized(si_pseudopotential, si_
 @pytest.fixture(scope="module")
 def si_scf_nlcc():
     """Si 金刚石 SCF（NLCC 开，PP_NLCC 进 XC；不要求收敛，理由见模块 docstring）。"""
-    return run_scf(si_input(), max_iter=200, tol_drho=1e-8, tol_energy=1e-8, use_nlcc=True)
+    return run(si_input(), max_iter=200, tol_drho=1e-8, tol_energy=1e-8, use_nlcc=True)
 
 
 @pytest.fixture(scope="module")
 def si_scf_no_nlcc():
     """Si 金刚石 SCF（NLCC 关，等价于 wave-2/03 的行为；不要求收敛）。"""
-    return run_scf(si_input(), max_iter=200, tol_drho=1e-8, tol_energy=1e-8, use_nlcc=False)
+    return run(si_input(), max_iter=200, tol_drho=1e-8, tol_energy=1e-8, use_nlcc=False)
 
 
 def test_si_scf_nlcc_keeps_valence_charge_and_assembly(si_scf, si_scf_nlcc):
@@ -115,7 +115,7 @@ def test_si_scf_nlcc_changes_energy(si_scf_nlcc, si_scf_no_nlcc):
 def test_si_scf_core_density_only_enters_xc(si_planewaves):
     """运行期把关：Hartree 收到的 ρ(G) 只含价电子；XC 收到 ρ_val + ρ_core。
 
-    用 ``run_scf`` 的注入点（签名即契约）截获两次调用的实参，单步迭代即可判定。
+    用 ``run`` 的注入点（签名即契约）截获两次调用的实参，单步迭代即可判定。
     """
     hartree_g0 = []
     xc_integral = []
@@ -128,7 +128,7 @@ def test_si_scf_core_density_only_enters_xc(si_planewaves):
         xc_integral.append(float(rho_grid.sum()))
         return calc_exc_vxc_lda_pz(rho_grid)
 
-    result = run_scf(
+    result = run(
         si_input(), max_iter=1, calc_vhartree=spy_vhartree, calc_exc_vxc=spy_exc_vxc
     )
     volume = result["pws"]["volume"]
@@ -144,15 +144,15 @@ def test_si_scf_core_density_only_enters_xc(si_planewaves):
     )
 
 
-def test_run_scf_without_nlcc_section_matches_nlcc_off(si_pseudopotential, si_scf_no_nlcc, monkeypatch):
+def test_run_without_nlcc_section_matches_nlcc_off(si_pseudopotential, si_scf_no_nlcc, monkeypatch):
     """ONCV 式（PP_NLCC 缺失 → nlcc=None）路径：ρ_total ≡ ρ_val，与 NLCC 关完全一致（不回归）。"""
     assert read_upf(DATA_DIR / "Si_ONCV_PBE-1.0.upf")["nlcc"] is None
 
     # 同上：``read_upf`` 也在驱动子模块里解析（ADR-0028 包化，替换点打在用它的那一层）。
-    driver = importlib.import_module("adm.scf.run_scf._driver")
+    driver = importlib.import_module("adm.scf.driver._driver")
     monkeypatch.setattr(driver, "read_upf", lambda path: dict(si_pseudopotential, nlcc=None))
     # 即便显式 use_nlcc=True，缺 PP_NLCC 段也只能走 ρ_total = ρ_val
-    result = run_scf(si_input(), max_iter=200, tol_drho=1e-8, tol_energy=1e-8, use_nlcc=True)
+    result = run(si_input(), max_iter=200, tol_drho=1e-8, tol_energy=1e-8, use_nlcc=True)
 
     # 两条路径逐步完全一致（同一条轨迹，逐位相同；是否收敛与此无关）
     assert result["energy"] == pytest.approx(si_scf_no_nlcc["energy"], rel=1e-12)

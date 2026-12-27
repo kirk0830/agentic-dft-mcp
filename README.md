@@ -44,7 +44,7 @@ DFT 的运行过程第一次有了一个真正懂物理的编排者。浪漫一�
 
 ## 2. agent 即 DFT 引擎
 
-v0.1.0 的 server 只暴露**原语（primitive）**，不提供"一键跑完整个 SCF"的黑盒——`run_scf` 在
+v0.1.0 的 server 只暴露**原语（primitive）**，不提供"一键跑完整个 SCF"的黑盒——`run` 在
 本仓库里只是冻结的参考实现（oracle），不是产品入口。SCF 被拆成对角化、密度、势、占据、混合、
 收敛判定等一步一 tool，agent 凭自身的计算化学知识，一轮一轮亲自把它们串起来。
 
@@ -183,20 +183,22 @@ PYTHONPATH=python ~/data/micromamba/envs/abk-gpu/bin/python -m adm.mcp          
 PYTHONPATH=python ~/data/micromamba/envs/abk-gpu/bin/python -m adm.mcp stdio    # 显式 transport
 ```
 
-### 3.6 tool 面（49 个）
+### 3.6 tool 面（71 个）
 
 | 族 | 数量 | tool |
 |---|---|---|
-| session 管理与分配 | 12 | `init_session` `list_sessions` `session_status` `setup` `clean` `close` `allocate_eigensolve` `allocate_kb` `allocate_rho` `allocate_potential` `allocate_forces` `allocate_stress` |
+| session 管理与分配（core 组） | 14 | `init_session` `list_sessions` `session_status` `setup` `clean` `close` `allocate_eigensolve` `allocate_kb` `allocate_rho` `allocate_potential` `allocate_forces` `allocate_stress` `execute_sequence` `allocate_boxes` |
 | 算符表达式（会话状态） | 1 | `edit_operator_expression`（`op=add/remove/reset`；只加号、惰性：下一次 `hpsi` 才求值；`reset` 回默认表达式才逐位）。`kind="custom"` 带契约声明接入 agent 自写算符：**代码永不进 server**，两轮 `hpsi`（第一次导出操作数并回 `awaiting_custom_contribution`，agent 在自己进程算好贡献后经 `custom_contribution=` 提交）；契约加 `structure="g_diagonal"` + `table` 则声明**结构快路径**（`table(G)·ψ` 由 server 侧单轮执行，无 awaiting、无 client 往返） |
+| admmod 持久化 | 3 | `save_mod` `load_mod` `list_mods` |
 | setup 备料（无会话） | 6 | `read_upf` `make_mp_kmesh` `generate_gbas_k` `estimate_nbands` `calc_vnn` `calc_symmetry_ops` |
-| 热点核 | 10 | `eigensolve` `hpsi` `rayleigh_ritz` `accept_wfc` `rho_from_wfc` `potential_grid` `grid_to_g` `g_to_grid` `forces` `calc_stress` |
-| 非热点数值 | 14 | `calc_occupation` `accumulate_rho` `calc_energy` `calc_drho` `check_rho_e_conv` `mix_rho` `init_wfc` `solve_warm` `init_rho_from_atomic` `init_kbproj_vloc_core_tables` `init_gplusk_ekin_kb` `calc_vh_vloc_vxc` `set_positions_charges` `symmetrize_rho_g` |
+| 热点核 | 21 | `eigensolve` `hpsi` `rayleigh_ritz` `accept_wfc` `rho_from_wfc` `potential_grid` `grid_to_g` `g_to_grid` `forces` `calc_stress` `pwproj` `integrate_boxes` `interpolate_grid` `spectral_sum` `build_spherical_grid` `upload_wave_to_boxes` `accumulate_boxes_to_grid` `box_fft_to_g` `box_fft_g_to_boxes` `spread_g_to_boxes` `gather_boxes_to_g` |
+| 非热点数值 | 15 | `calc_occupation` `accumulate_rho` `calc_energy` `calc_drho` `check_rho_e_conv` `mix_rho` `init_wfc` `solve_warm` `init_rho_from_atomic` `init_kbproj_vloc_core_tables` `init_pwproj_tables` `init_gplusk_ekin_kb` `calc_vh_vloc_vxc` `set_positions_charges` `symmetrize_rho_g` |
 | 数据平面 | 2 | `inspect_field` `push_field`（30 个视图 + 20 个写入口折叠于此，字段名参数化） |
-| 性能理智 | 1 | `performance_report`（逐原语/逐算符项的调用数与耗时、transport 字节/通道分布、自定义项两轮耗时拆分、热项排名与矫正建议；只读，`reset` 只清计量） |
-| skill / 验证 | 3 | `run_scf_to_convergence`（可选封装，包装 `reference_scf`）`validate_forces_fd` `validate_stress_fd` |
+| 性能理智 | 3 | `performance_report`（逐原语/逐算符项的调用数与耗时、transport 字节/通道分布、自定义项两轮耗时拆分、热项排名与矫正建议；只读，`reset` 只清计量）`gantt_tool`（只读汇总驻留会话跨步生命周期甘特，返回事件+SVG/HTML 路径）`flamegraph_tool`（spawn 有界子进程 py-spy 采样代表性 SCF，返回 SVG/raw 路径+热点 JSON） |
+| skill / 验证 | 3 | `run_to_convergence`（可选封装，包装 `reference_scf`）`validate_forces_fd` `validate_stress_fd` |
+| 始终可见（无组） | 3 | `submit_feedback` `select_stage` `list_tools_paged`（另加导航 tool `select_tool_group`，共 72 个可见名） |
 
-**不暴露**：`run_scf`（冻结 oracle，非产品入口）、`fill_forces_staging`（组合内部化）、
+**不暴露**：`run`（冻结 oracle，非产品入口）、`fill_forces_staging`（组合内部化）、
 21 个标量属性（并入 `session_status`）。tool description 由原语 docstring +
 可供性理由**生成**（单一来源）。
 
@@ -216,7 +218,7 @@ CUDA event 实测的 `device_ms`），`performance_report` 把这些计量机械
 | 门 | 结果 |
 |---|---|
 | agent 式逐轮原语 SCF（Si 金刚石 Γ-only）对 `reference_scf` | 能量/自由能/熵/力/本征值/占据/逐代轨迹 1e-8 内一致 |
-| skill 路径 `run_scf_to_convergence` 同构型 | 同一收敛量（迭代数相同） |
+| skill 路径 `run_to_convergence` 同构型 | 同一收敛量（迭代数相同） |
 | threads / gpu / mpi 三轨 | 各跑一遍同一构型；mpi 轨经 MCP 真跑，能量对 threads 参考环 1e-8 |
 | `calc_stress` 经 MCP 对 FD harness | 对角分量与全 SCF 能量应变导数差 ~4e-9 Hartree/Bohr³（容差 1e-3） |
 | `pip install -e .` + 入口 stdio 握手 | `tools/list` 49 个名字与注册表逐字相同，`server_info = adm-scf/0.1.0` |
@@ -244,3 +246,4 @@ v0.1.2 由 Paratera（并行科技）与 CCF（中国计算机学会）共同支
 |---|---|
 | 变更记录 | [`CHANGELOG.md`](CHANGELOG.md) |
 | 开发规范 | [`RULES.md`](RULES.md)、[`AGENTS.md`](AGENTS.md) |
+| 原子中心算子的掩码范围分离实现指南 | [`docs/range-separated-operators.md`](docs/range-separated-operators.md) |

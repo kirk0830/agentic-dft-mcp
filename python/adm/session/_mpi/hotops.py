@@ -16,8 +16,10 @@ import numpy as np
 
 from adm import _BUILD_HINT, _core
 from adm.rpc import ops
+from adm.scf.davidson import DEFAULT_RESIDUAL_TOLERANCE
 
 from .._guard import guard_message
+from .._potential_group import note_potential_grid
 from .._stress import channel_major
 from .transport import RpcStatusError
 
@@ -29,6 +31,7 @@ if TYPE_CHECKING:
 #: 热点原语的 wire 状态整型 → serial ``_core`` 枚举类型名（M3b 卡「status 经 serial _core 枚举映射」）。
 _STATUS_ENUM_BY_OP = {
     ops.OP_EIGENSOLVE: "DavidsonStatus",
+    ops.OP_BOX_EIGENSOLVE: "DavidsonStatus",
     ops.OP_RAYLEIGH_RITZ: "RayleighRitzStatus",
     ops.OP_FORCES: "ForcesStatus",
     # 应力七分项共用 `StressStatus`（`include/adm/scf/stress.h` 的返回码；值域 0..2）。
@@ -48,9 +51,10 @@ _STATUS_ENUM_BY_OP = {
 def _kernel_status(op: int, status: int) -> object:
     """wire 上的核状态整型 → serial ``_core`` 枚举成员（F9 许可的枚举同一性）。
 
-    调用侧（``_warmstart.solve_warm`` / ``_reference._calc_forces``）以 ``status == 枚举.OK``
-    判定成功；wire 只带整型，故必须映射回 threads 轨交出的同一枚举对象，否则相等的判定会变成
-    「整数 vs pybind11 枚举」（恒不等 ⇒ RR 旁路丢失 / forces 误报失败）。
+    wire 只带整型，故必须映射回 threads 轨交出的同一枚举对象（否则调用方的枚举比较会变成
+    「整数 vs pybind11 枚举」恒不等）。调用侧消费口径（ADR-0083 D3/D7）：``OK`` 与
+    ``NOT_CONVERGED`` 都是有效核结果态（带结果字段，``converged``/残差诊断由调用方自决）；
+    其余非 OK 是内核失败态（无结果字段，调用方按枚举语义处理）。
     """
     if _core is None:
         raise ImportError(f"MpiSession 的状态映射需要 C++ 扩展 adm._core。构建方式：{_BUILD_HINT}")
@@ -83,30 +87,64 @@ class HotOps:
         max_iterations: int,
         expansion_factor: int,
         max_subspace: int,
-    ) -> tuple[object, NDArray[np.bool_], int]:
-        """一次 block Davidson；返回 (status, converged[nband], niter)。**仅 OK 时内部已 accept**。
+        *,
+        hpsi_ready: bool = False,
+        residual_tolerance: float = DEFAULT_RESIDUAL_TOLERANCE,
+        strategy: str = "canonical",
+        kb_strategy: str = "box_uniform",
+    ) -> tuple[object, NDArray[np.bool_], int, NDArray[np.float64]]:
+        """一次 block Davidson；返回 (status, converged[nband], niter, residual_norms[nband])。
 
-        非 OK 时 wire 不带结果数组 ⇒ 返回 ``converged`` 全 False、``niter=0`` 的占位值（见模块
-        docstring 的口径差异说明）；``status`` 是内核枚举透传值。
+        ``OK`` 与 ``NOT_CONVERGED`` 都带结果字段（wire 核结果态；**两者内部已 accept**）；
+        其余非 OK 时 wire 不带结果数组 ⇒ 返回 ``converged`` 全 False、``niter=0``、
+        ``residual_norms`` 全 0 的占位值（见模块 docstring 的口径差异说明）；``status`` 是内核
+        枚举透传值。``residual_tolerance`` = 逐带真残差范数阈值（Hartree，ADR-0083 D1/D10）。
+
+        ``hpsi_ready``（可选提示，语义见 :meth:`adm.session.Session.eigensolve`）：**本轨忽略它、
+        照常重算首轮 ``Hψ``（＝既有行为）**——server 驻留侧的 C++ 本征核自己算 ``Hψ``，wire 上
+        没有「hpsi_apply 已就绪」的复用缝（诚实回退，不是静默零桩；不进 RPC 帧）。
+
+        ``strategy="box"`` 走 server 端与 threads 同源的盒 Hψ applier（``kb_strategy`` 选
+        ``box_uniform``/``box_spherical``；W2 用全量盒归约，D6 空间分治归 W3）。缺省
+        ``"canonical"`` 走原 ``OP_EIGENSOLVE`` 路径不变。
         """
-        status, reply = self._open(
-            ops.OP_EIGENSOLVE,
-            [int(ik), int(nband), float(energy_tolerance), int(max_iterations),
-             int(expansion_factor), int(max_subspace)],
-        )
+        del hpsi_ready  # MPI 轨照常重算（见 docstring；不进 RPC 帧）
+        from .._box_hpsi import prepare_box_operator, validate_strategy  # noqa: PLC0415
+
+        resolved = validate_strategy(strategy, kb_strategy, default_strategy="canonical")
+        op = ops.OP_EIGENSOLVE
+        payload: list[object] = [
+            int(ik), int(nband), float(energy_tolerance), int(max_iterations),
+            int(expansion_factor), int(max_subspace), float(residual_tolerance),
+        ]
+        if resolved == "box":
+            kb_spherical, box_layout = prepare_box_operator(self, int(ik), kb_strategy)
+            payload.extend([
+                int(kb_spherical), box_layout["flat_index"],
+                box_layout["row_offsets"], box_layout["row_counts"],
+            ])
+            op = ops.OP_BOX_EIGENSOLVE
+        status, reply = self._open(op, payload)
         band = int(nband)
         code = int(status)
-        if code == 0 and len(reply) == 2:
+        mapped = _kernel_status(op, code)
+        result_status = str(getattr(mapped, "name", "")) in ("OK", "NOT_CONVERGED")
+        if result_status and len(reply) == 3:
             converged = np.asarray(reply[0], dtype=bool).reshape(band)
             niter = int(reply[1])
+            residual_norms = np.asarray(reply[2], dtype=np.float64).reshape(band)
         else:
             converged = np.zeros(band, dtype=bool)
             niter = 0
+            residual_norms = np.zeros(band, dtype=np.float64)
         self._refresh("wfc", ik)
         self._refresh("wfc_back", ik)
         self._refresh("evals", ik)
         self._refresh("hpsi_apply", ik)
-        return _kernel_status(ops.OP_EIGENSOLVE, code), converged, niter
+        from .._psinkr import record_eigensolve_status  # noqa: PLC0415（避开模块级导入环）
+
+        record_eigensolve_status(self, int(ik), mapped)
+        return mapped, converged, niter, residual_norms
 
     def hpsi(
         self,
@@ -114,6 +152,9 @@ class HotOps:
         psi: NDArray[np.complex128] | None = None,
         result: NDArray[np.complex128] | None = None,
         custom_contribution: Mapping[str, object] | None = None,
+        *,
+        strategy: str | None = None,
+        kb_strategy: str = "box_uniform",
     ) -> None:
         """result ← H·psi（两者 (nband, ng_w(ik)) complex128，不得别名）。
 
@@ -124,12 +165,30 @@ class HotOps:
         ``FETCH_FIELD`` 归并取，结果经 ``PUSH_FIELD`` 写回——**零新 wire op**）。
         ``custom_contribution`` 非 None ⇒ 进两轮协议第二段（wave-9/20c：表达式含
         ``kind="custom"`` 项时 agent 客户端提交贡献，server 只做契约校验 + 按项序左结合）。
+        ``strategy="box"`` 在客户端完成盒 setup/指纹守卫后调 ``OP_BOX_HPSI``（结果写 server
+        驻留 ``hpsi_apply`` 后按原口径回读；W2 全量盒归约，D6 空间分治归 W3）。
+        ``strategy="canonical"`` 强制原 ``OP_HPSI``；``None``（缺省）保持原表达式分派不变。
         """
-        if custom_contribution is not None or not self._expression.is_default:
-            self._expression_act(ik, psi, result, custom_contribution)
-            return
-        operand = None if psi is None else self._wave_operand(ik, psi)
-        self._open(ops.OP_HPSI, [int(ik), operand, None])
+        from .._box_hpsi import prepare_box_operator, validate_strategy  # noqa: PLC0415
+
+        resolved = validate_strategy(strategy, kb_strategy, default_strategy="canonical")
+        if resolved == "box":
+            if custom_contribution is not None or not self._expression.is_default:
+                raise ValueError("strategy='box' 与自定义表达式 / custom_contribution 二选一")
+            kb_spherical, box_layout = prepare_box_operator(self, int(ik), kb_strategy)
+            operand = None if psi is None else self._wave_operand(ik, psi)
+            self._open(ops.OP_BOX_HPSI, [
+                int(ik), operand, int(kb_spherical),
+                box_layout["flat_index"], box_layout["row_offsets"], box_layout["row_counts"],
+            ])
+        else:
+            if strategy == "canonical" and custom_contribution is not None:
+                raise ValueError("strategy='canonical' 与 custom_contribution 二选一")
+            if strategy is None and (custom_contribution is not None or not self._expression.is_default):
+                self._expression_act(ik, psi, result, custom_contribution)
+                return
+            operand = None if psi is None else self._wave_operand(ik, psi)
+            self._open(ops.OP_HPSI, [int(ik), operand, None])
         self._refresh("hpsi_apply", ik)
         if result is not None:
             np.copyto(np.asarray(result), self.hpsi_apply(ik))
@@ -161,6 +220,9 @@ class HotOps:
         self._open(ops.OP_ACCEPT_WFC, [int(ik)])
         self._refresh("wfc", ik)
         self._refresh("wfc_back", ik)
+        from .._psinkr import bump_wfc_version  # noqa: PLC0415（避开模块级导入环）
+
+        bump_wfc_version(self, int(ik))
 
     def rho_from_wfc(
         self,
@@ -182,6 +244,7 @@ class HotOps:
         self._refresh("potential_grid_field")
         self._refresh("vxc_complex")
         self._refresh("vxc_g")
+        note_potential_grid(self)  # C14/T2：组装写点戳（借路新鲜度门）
 
     def grid_to_g(
         self,

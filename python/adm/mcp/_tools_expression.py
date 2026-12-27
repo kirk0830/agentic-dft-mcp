@@ -47,6 +47,7 @@ def edit_operator_expression(
     name: str | None = None,
     kind: str | None = None,
     contract: dict | None = None,
+    strategy: str | None = None,
 ) -> dict:
     """见 ``adm.session.Session.edit_operator_expression``。
 
@@ -58,11 +59,14 @@ def edit_operator_expression(
     加 ``structure="g_diagonal"`` 即声明**结构快路径**（wave-9/20d）：``table`` 给对角表（会话槽
     句柄 / 内联一维数组，长度 = ``ng_w(ik)``），该项由 server 侧单轮执行（``table(G)·ψ``；GPU 轨
     在 device 上乘）——无操作数导出、无贡献回传。
+
+    ``strategy``（op='add'，内置 kind 可选）：合法值 = 该项契约的 ``strategies`` 词表；省略 ⇒
+    固定成文 ``canonical``（非启发式）；未知策略 / 当前会话轨不支持在 add 边界显式报错。
     """
     session = default_registry().get(session_id)
     table, declared = _resolve_table(session_id, name, contract)
     view = session.edit_operator_expression(
-        str(op), name=name, kind=kind, contract=declared, table=table
+        str(op), name=name, kind=kind, contract=declared, table=table, strategy=strategy
     )
     return tool_meta(
         "edit_operator_expression",

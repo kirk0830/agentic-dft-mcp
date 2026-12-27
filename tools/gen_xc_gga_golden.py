@@ -7,7 +7,7 @@
    （``include/adm/scf/gga.h`` + ``potential.h::calc_exc_vxc_gga``）。判据 1e-12（FFTW 与
    numpy pocketfft 的舍入差，非逐位）。
 2. ``pbe_elementwise.txt`` —— **libxc GGA 调用契约**本身：给定 (ρ, σ) 逐点返回 exc=εx+εc、
-   vrho、vsigma。两侧调同一个 ``libxc.so.9`` 5.2.3，判据 1e-15（应逐位相同）。
+   vrho、vsigma。两侧调同一个 ``libxc.so.15`` 7.2.1，判据 1e-15（应逐位相同）。
 
 网格与索引序：立方晶胞 a = 2π（Bohr）⇒ 倒格矢 = 整数频率 ``(kz, ky, kx)``（随数组轴序）；
 数组形状取 ``(nz, ny, nx)``，使 numpy 的 C 序展平**恰是** C++ 的 ``[iz][iy][ix]`` slab 序，

@@ -586,7 +586,8 @@ struct FreeChain {
             scope.ngrid_y(), scope.ngrid_z(), scope.stick_columns_wave(), scope.kinetic(ik),
             scope.potential_grid(), scope.kb_p(ik), scope.kb_rank(), scope.kb_c_block_views(),
             scope.kb_c_block_offsets(), scope.volume(), scope.slab_work(), scope.stick_work_wave(),
-            scope.send_buf(), scope.recv_buf(), scope.plans_wave(),
+            scope.send_buf(), scope.recv_buf(), scope.plans_wave(), scope.validate_taken_wave(),
+            scope.validate_locals_wave(), scope.validate_counts_wave(),
             buffer_span(scope.band_potential()), buffer_span(scope.kb_overlap()),
             buffer_span(scope.kb_projected()));
     }
@@ -600,8 +601,9 @@ struct FreeChain {
                   scope.kb_rank(), scope.kb_c_block_views(), scope.kb_c_block_offsets(),
                   scope.volume(), result, scope.slab_work(), scope.stick_work_wave(),
                   scope.send_buf(), scope.recv_buf(), scope.plans_wave(),
-                  buffer_span(scope.band_potential()), buffer_span(scope.kb_overlap()),
-                  buffer_span(scope.kb_projected()));
+                  scope.validate_taken_wave(), scope.validate_locals_wave(),
+                  scope.validate_counts_wave(), buffer_span(scope.band_potential()),
+                  buffer_span(scope.kb_overlap()), buffer_span(scope.kb_projected()));
     }
 
     const adm::PlanewaveParallelMapping& map;
@@ -739,10 +741,12 @@ TEST(ContextKernels, WrapperMatchesFreeChain) {
     // ① davidson：包装（驻留工作区 + ping-pong）vs 自由链（caller 工作区）
     write_initial_guess(scope, ik, NBAND);
     std::array<bool, 8> wrapper_converged{};
+    std::array<double, 8> wrapper_residual{};
     std::size_t wrapper_niter = 0;
-    const adm::DavidsonStatus wrapper_status =
-        adm::context_eigensolve(scope, ik, NBAND, 1e-12, 200, EXPANSION_FACTOR, 0,
-                                std::span<bool>(wrapper_converged.data(), NBAND), wrapper_niter);
+    const adm::DavidsonStatus wrapper_status = adm::context_eigensolve(
+        scope, ik, NBAND, 1e-12, adm::DEFAULT_RESIDUAL_TOLERANCE, 200, EXPANSION_FACTOR, 0,
+        std::span<bool>(wrapper_converged.data(), NBAND),
+        std::span<double>(wrapper_residual.data(), NBAND), wrapper_niter);
     ASSERT_EQ(wrapper_status, adm::DavidsonStatus::OK);
     const std::vector<double> wrapper_evals(scope.evals(ik).begin(), scope.evals(ik).end());
     const std::vector<Complex> wrapper_psi(scope.wfc(ik).begin(), scope.wfc(ik).end());
@@ -757,6 +761,7 @@ TEST(ContextKernels, WrapperMatchesFreeChain) {
     adm::DenseMatrix spsi_rotated(0, 0);
     std::vector<double> chain_evals(NBAND, 0.0);
     std::array<bool, 8> chain_converged{};
+    std::array<double, 8> chain_residual{};
     std::size_t chain_niter = 0;
     std::vector<Complex> chain_davidson_workspace(adm::davidson_work_size(nbase_x, NBAND));
     std::vector<double> chain_real(adm::davidson_real_work_size(ng, nbase_x, NBAND));
@@ -764,9 +769,11 @@ TEST(ContextKernels, WrapperMatchesFreeChain) {
     const adm::DavidsonApplier chain_applier = chain.applier(scope, ik);
     const adm::DavidsonApplier chain_overlap;
     ASSERT_EQ(adm::davidson(scope.comm(), chain_applier, chain_overlap, psi_init, NBAND,
-                            scope.kinetic(ik), 1e-12, 200, EXPANSION_FACTOR, 0, psi, hpsi, spsi,
-                            correction, psi_rotated, hpsi_rotated, spsi_rotated, chain_evals,
-                            std::span<bool>(chain_converged.data(), NBAND), chain_niter,
+                            scope.kinetic(ik), 1e-12, adm::DEFAULT_RESIDUAL_TOLERANCE, 200,
+                            EXPANSION_FACTOR, 0, psi, hpsi, spsi, correction, psi_rotated,
+                            hpsi_rotated, spsi_rotated, chain_evals,
+                            std::span<bool>(chain_converged.data(), NBAND),
+                            std::span<double>(chain_residual.data(), NBAND), chain_niter,
                             chain_davidson_workspace, chain_real),
               adm::DavidsonStatus::OK);
     EXPECT_EQ(wrapper_niter, chain_niter) << "包装与自由链迭代轮数不同";
@@ -775,6 +782,7 @@ TEST(ContextKernels, WrapperMatchesFreeChain) {
         EXPECT_EQ(wrapper_evals[band], chain_evals[band])
             << "band " << band << " 包装 eval=" << wrapper_evals[band]
             << " 自由链 eval=" << chain_evals[band];
+        EXPECT_EQ(wrapper_residual[band], chain_residual[band]) << "band " << band;
     }
     EXPECT_EQ(compare_spans(wrapper_psi, std::span<const Complex>(psi_rotated.data(), NBAND * ng))
                   .mismatches,
@@ -939,9 +947,12 @@ TEST(ContextKernels, EndToEndVsPython) {
         // B. 冷启动：首代初猜 → block Davidson（Python 的非旁路分支）
         write_initial_guess(scope, ik, nband);
         std::array<bool, 64> converged{};
+        std::array<double, 64> residual_norms{};
         std::size_t niter = 0;
-        ASSERT_EQ(adm::context_eigensolve(scope, ik, nband, 1e-12, 200, 2, golden.ng_global,
-                                          std::span<bool>(converged.data(), nband), niter),
+        ASSERT_EQ(adm::context_eigensolve(scope, ik, nband, 1e-12, adm::DEFAULT_RESIDUAL_TOLERANCE,
+                                          200, 2, golden.ng_global,
+                                          std::span<bool>(converged.data(), nband),
+                                          std::span<double>(residual_norms.data(), nband), niter),
                   adm::DavidsonStatus::OK)
             << name;
         for (std::size_t band = 0; band < nband; ++band) {
@@ -997,10 +1008,13 @@ TEST(ContextKernels, ZeroHotPathAlloc) {
     // 热路径：包装 vs 自由链（两侧工作区都在计数区外）
     write_initial_guess(scope, ik, NBAND);
     std::array<bool, 8> converged{};
+    std::array<double, 8> residual_norms{};
     std::size_t niter = 0;
     const std::size_t wrapper_allocations = count_allocations([&] {
-        (void)adm::context_eigensolve(scope, ik, NBAND, 1e-12, 100, EXPANSION_FACTOR, 0,
-                                      std::span<bool>(converged.data(), NBAND), niter);
+        (void)adm::context_eigensolve(scope, ik, NBAND, 1e-12, adm::DEFAULT_RESIDUAL_TOLERANCE,
+                                      100, EXPANSION_FACTOR, 0,
+                                      std::span<bool>(converged.data(), NBAND),
+                                      std::span<double>(residual_norms.data(), NBAND), niter);
     });
 
     write_initial_guess(scope, ik, NBAND);
@@ -1014,6 +1028,7 @@ TEST(ContextKernels, ZeroHotPathAlloc) {
     adm::DenseMatrix spsi_rotated(0, 0);
     std::vector<double> chain_evals(NBAND, 0.0);
     std::array<bool, 8> chain_converged{};
+    std::array<double, 8> chain_residual{};
     std::size_t chain_niter = 0;
     std::vector<Complex> chain_davidson_workspace(adm::davidson_work_size(nbase_x, NBAND));
     std::vector<double> chain_real(adm::davidson_real_work_size(ng, nbase_x, NBAND));
@@ -1023,11 +1038,15 @@ TEST(ContextKernels, ZeroHotPathAlloc) {
     const std::size_t chain_allocations = count_allocations([&] {
         const adm::DavidsonApplier chain_applier = chain.applier(scope, ik);
         (void)adm::davidson(scope.comm(), chain_applier, chain_overlap, psi_init, NBAND,
-                            scope.kinetic(ik), 1e-12, 100, EXPANSION_FACTOR, 0, psi, hpsi, spsi,
-                            correction, psi_rotated, hpsi_rotated, spsi_rotated, chain_evals,
-                            std::span<bool>(chain_converged.data(), NBAND), chain_niter,
+                            scope.kinetic(ik), 1e-12, adm::DEFAULT_RESIDUAL_TOLERANCE, 100,
+                            EXPANSION_FACTOR, 0, psi, hpsi, spsi, correction, psi_rotated,
+                            hpsi_rotated, spsi_rotated, chain_evals,
+                            std::span<bool>(chain_converged.data(), NBAND),
+                            std::span<double>(chain_residual.data(), NBAND), chain_niter,
                             chain_davidson_workspace, chain_real);
     });
+    // 分配额度＝构造 DavidsonApplier 闭包的那一次（21+ 形参超 SBO，两侧同口径）；FFT 校验腿
+    // 与逐带 hpsi 自 ADR-0079 起零项目侧分配 ⇒ 两侧计数必须相等且不随带数/迭代数增长。
     EXPECT_EQ(wrapper_allocations, chain_allocations)
         << "包装热路径分配 " << wrapper_allocations << " ≠ free-chain 基线 " << chain_allocations;
     EXPECT_LE(wrapper_allocations, chain_allocations)
@@ -1087,9 +1106,12 @@ TEST(ContextKernels, PingPongAliasing) {
     // ④ eigensolve OK ⇒ 交换且 front 是被接受的本征矢
     write_initial_guess(scope, ik, NBAND);
     std::array<bool, 8> converged{};
+    std::array<double, 8> residual_norms{};
     std::size_t niter = 0;
-    ASSERT_EQ(adm::context_eigensolve(scope, ik, NBAND, 1e-12, 200, EXPANSION_FACTOR, 0,
-                                      std::span<bool>(converged.data(), NBAND), niter),
+    ASSERT_EQ(adm::context_eigensolve(scope, ik, NBAND, 1e-12, adm::DEFAULT_RESIDUAL_TOLERANCE,
+                                      200, EXPANSION_FACTOR, 0,
+                                      std::span<bool>(converged.data(), NBAND),
+                                      std::span<double>(residual_norms.data(), NBAND), niter),
               adm::DavidsonStatus::OK);
     EXPECT_EQ(scope.wfc(ik).data(), front_pointer) << "OK 后应把 back 提升为 front";
     EXPECT_NE(scope.wfc(ik).data(), scope.wfc_back(ik).data());
@@ -1107,9 +1129,12 @@ TEST(ContextKernels, PingPongAliasing) {
     const Complex* const accepted_pointer = scope.wfc(ik).data();
     const std::vector<Complex> accepted(scope.wfc(ik).begin(), scope.wfc(ik).end());
     std::array<bool, 8> bad_converged{};
+    std::array<double, 8> bad_residual{};
     std::size_t bad_niter = 0;
-    EXPECT_EQ(adm::context_eigensolve(scope, ik, NBAND, 1e-12, 0, EXPANSION_FACTOR, 0,
-                                      std::span<bool>(bad_converged.data(), NBAND), bad_niter),
+    EXPECT_EQ(adm::context_eigensolve(scope, ik, NBAND, 1e-12, adm::DEFAULT_RESIDUAL_TOLERANCE, 0,
+                                      EXPANSION_FACTOR, 0,
+                                      std::span<bool>(bad_converged.data(), NBAND),
+                                      std::span<double>(bad_residual.data(), NBAND), bad_niter),
               adm::DavidsonStatus::BAD_PARAM);
     EXPECT_EQ(scope.wfc(ik).data(), accepted_pointer) << "非 OK 不得交换 ping-pong";
     EXPECT_EQ(compare_spans(scope.wfc(ik), accepted).mismatches, 0U);
@@ -1129,6 +1154,7 @@ TEST(ContextKernels, PrepareGuard) {
     constexpr std::size_t NBAND = 2;
     // Buffer<bool> 不可用（std::vector<bool> 无 data()）⇒ converged 只能走 caller out span。
     std::array<bool, 4> converged{};
+    std::array<double, 4> residual_norms{};
 
     // ① 未 prepare（cache/工作区全缺）
     EXPECT_DEATH(
@@ -1137,8 +1163,9 @@ TEST(ContextKernels, PrepareGuard) {
             scope.init(1);
             scope.setup(cubic, 1.0, k_cart);
             std::size_t niter = 0;
-            (void)adm::context_eigensolve(scope, 0, NBAND, 1e-10, 5, 2, 0,
-                                          std::span<bool>(converged.data(), NBAND), niter);
+            (void)adm::context_eigensolve(scope, 0, NBAND, 1e-10, adm::DEFAULT_RESIDUAL_TOLERANCE,
+                                          5, 2, 0, std::span<bool>(converged.data(), NBAND),
+                                          std::span<double>(residual_norms.data(), NBAND), niter);
         },
         "");
     // ② 只 prepare_eigensolve（KB 分解缺）
@@ -1149,8 +1176,9 @@ TEST(ContextKernels, PrepareGuard) {
             scope.setup(cubic, 1.0, k_cart);
             scope.prepare_eigensolve(NBAND, 2);
             std::size_t niter = 0;
-            (void)adm::context_eigensolve(scope, 0, NBAND, 1e-10, 5, 2, 0,
-                                          std::span<bool>(converged.data(), NBAND), niter);
+            (void)adm::context_eigensolve(scope, 0, NBAND, 1e-10, adm::DEFAULT_RESIDUAL_TOLERANCE,
+                                          5, 2, 0, std::span<bool>(converged.data(), NBAND),
+                                          std::span<double>(residual_norms.data(), NBAND), niter);
         },
         "");
     // ③ 只 prepare_kb（Davidson 工作区缺）
@@ -1161,8 +1189,9 @@ TEST(ContextKernels, PrepareGuard) {
             scope.setup(cubic, 1.0, k_cart);
             scope.prepare_kb(angular_momenta, 2);
             std::size_t niter = 0;
-            (void)adm::context_eigensolve(scope, 0, NBAND, 1e-10, 5, 2, 0,
-                                          std::span<bool>(converged.data(), NBAND), niter);
+            (void)adm::context_eigensolve(scope, 0, NBAND, 1e-10, adm::DEFAULT_RESIDUAL_TOLERANCE,
+                                          5, 2, 0, std::span<bool>(converged.data(), NBAND),
+                                          std::span<double>(residual_norms.data(), NBAND), niter);
         },
         "");
     // ④ ik 越界（nk == 1）
@@ -1197,8 +1226,9 @@ TEST(ContextKernels, PrepareGuard) {
             other_k[2] = -0.23;
             scope.setup(cubic, 1.0, other_k);
             std::size_t niter = 0;
-            (void)adm::context_eigensolve(scope, 0, NBAND, 1e-10, 5, 2, 0,
-                                          std::span<bool>(converged.data(), NBAND), niter);
+            (void)adm::context_eigensolve(scope, 0, NBAND, 1e-10, adm::DEFAULT_RESIDUAL_TOLERANCE,
+                                          5, 2, 0, std::span<bool>(converged.data(), NBAND),
+                                          std::span<double>(residual_norms.data(), NBAND), niter);
         },
         "");
 
@@ -1299,7 +1329,8 @@ TEST(ContextKernels, CacheConsumption) {
               scope.kinetic(1), scope.potential_grid(), scope.kb_p(1), scope.kb_rank(),
               scope.kb_c_block_views(), scope.kb_c_block_offsets(), scope.volume(), wrong_row,
               scope.slab_work(), scope.stick_work_wave(), scope.send_buf(), scope.recv_buf(),
-              scope.plans_wave(), buffer_span(scope.band_potential()),
+              scope.plans_wave(), scope.validate_taken_wave(), scope.validate_locals_wave(),
+              scope.validate_counts_wave(), buffer_span(scope.band_potential()),
               buffer_span(scope.kb_overlap()), buffer_span(scope.kb_projected()));
     const double wrong_row_difference = compare_spans(correct, wrong_row).largest;
     EXPECT_GT(wrong_row_difference, 1e-6) << "取另一 k 的 cache 行结果不变 ⇒ cache 行未被真正消费";
@@ -1317,8 +1348,9 @@ TEST(ContextKernels, CacheConsumption) {
               scope.kinetic(0), scope.potential_grid(), scope.kb_p(0), scope.kb_rank(),
               scaled_blocks, scaled_offsets, scope.volume(), scaled, scope.slab_work(),
               scope.stick_work_wave(), scope.send_buf(), scope.recv_buf(), scope.plans_wave(),
-              buffer_span(scope.band_potential()), buffer_span(scope.kb_overlap()),
-              buffer_span(scope.kb_projected()));
+              scope.validate_taken_wave(), scope.validate_locals_wave(),
+              scope.validate_counts_wave(), buffer_span(scope.band_potential()),
+              buffer_span(scope.kb_overlap()), buffer_span(scope.kb_projected()));
     const double coupling_difference = compare_spans(correct, scaled).largest;
     EXPECT_GT(coupling_difference, 1e-6) << "放大 C 对角后结果不变 ⇒ kb_c 未被消费";
 }

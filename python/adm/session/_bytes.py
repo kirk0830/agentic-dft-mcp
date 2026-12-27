@@ -63,6 +63,7 @@ READY_ATTR: dict[str, str] = {
     "forces": "forces_ready",
     "stress": "stress_ready",
     "pwproj": "pwproj_ready",
+    "boxes": "boxes_ready",
 }
 
 
@@ -104,7 +105,10 @@ def reader_of(session: object, spec: FieldSpec) -> object:
 def read_field(session: object, spec: FieldSpec, index: int | None) -> NDArray[np.generic]:
     """按索引槽取该场当前值（不复制：三轨差异——threads 视图 / mpi 快照 / gpu 副本）。
 
-    无公开访问器的场（``potential_g``：三轨都只在内部槽）报 ``NO_READER``，不静默返回 None。
+    只读口径（ADR-0072 D5）：threads 返回的是驻留零拷贝 alias ⇒ 只读（就地写抛 ``ValueError``，
+    写经 ``push_<field>``）；mpi/gpu 返回的是 caller-owned 快照副本 ⇒ 仍可写（其修改不回流后端，
+    须显式写回）。无公开访问器的场（``potential_g``：三轨都只在内部槽）报 ``NO_READER``，
+    不静默返回 None。
     """
     reader = reader_of(session, spec)
     return np.asarray(reader(index) if index is not None else reader())
@@ -136,7 +140,12 @@ def measure_bytes(session: object) -> int:
         if not reachable(spec, THREADS) or not group_ready(session, spec.group):
             continue
         for index in field_indices(session, spec):
-            total += int(read_field(session, spec, index).nbytes)
+            try:
+                total += int(read_field(session, spec, index).nbytes)
+            except RuntimeError:
+                # 组就绪但该场还有二级备料门（wave-22/B2a：boxes 组的 S1/S2 盒缓存表须
+                # init_box_cache）⇒ 未备料按 0 字节计（不把 status 诊断拖成错误 metadata）。
+                continue
     return total
 
 

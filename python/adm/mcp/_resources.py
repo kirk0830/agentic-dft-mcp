@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from ._range_sep_guide import RANGE_SEP_RECIPE_GUIDE
+
 SCF_PHYSICS_GUIDE = """\
 # SCF 自洽场物理指南
 
@@ -49,3 +51,13 @@ def register_resources(mcp: Any) -> None:
     )
     async def scf_guide() -> str:
         return SCF_PHYSICS_GUIDE
+
+    @mcp.resource(
+        "adm://range-separation-guide",
+        name="原子中心算子范围分离实现指南",
+        description="原子中心算子的掩码范围分离实现配方（vloc/vkb 案例 + G-A..G-D 通用积木 + 机制 H 偏差披露）",
+        mime_type="text/markdown",
+        tags={"physics", "guide", "box", "range-separation"},
+    )
+    async def range_separation_guide() -> str:
+        return RANGE_SEP_RECIPE_GUIDE

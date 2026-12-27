@@ -16,7 +16,7 @@
    **pending 保留**，随后合法重交成功（可重交性）。
 6. **pending 语义**：重复 phase 1 取代旧 pending（``superseded``）；编辑使 pending 失效
    （``pending_invalidated``）；reset 清 pending；无 pending 提交显式报错。
-7. **冻结面**：``tools/list`` 55 逐字（wave-11 admmod +3、25c-2 pwproj +2、wave-B feedback +1；hpsi 只是入参扩展，不新增 tool）。
+7. **冻结面**：``tools/list`` 与 ``TOOL_NAMES`` 逐字一致（逐字冻结锚点在 test_mcp_server_mod_client.py；hpsi 只是入参扩展，不新增 tool）。
 
 **三轨**：threads / gpu / mpi（P=1 真跑，禁假 skip）。缺依赖的轨显式 skip，绝不假装通过。
 
@@ -51,7 +51,7 @@ pytest.importorskip("fastmcp", reason="MCP 端到端测试需要 fastmcp（pip e
 from adm import bulk_transport  # noqa: E402
 from adm.mcp._registry import default_registry  # noqa: E402
 from adm.mcp._values import resolve_array  # noqa: E402
-from adm.mcp.server import build_server  # noqa: E402
+from adm.mcp.server import TOOL_NAMES, build_server  # noqa: E402
 from adm.scf import enumerate_planewaves  # noqa: E402
 from adm.scf.hamiltonian import hpsi_kb_blocks, hpsi_kinetic, hpsi_potential  # noqa: E402
 from adm.scf.planewave import fft_grid_to_g  # noqa: E402
@@ -119,21 +119,7 @@ BETA_CONTRACT = {
     },
 }
 
-#: 冻结 tool 面（55，逐字；wave-11 admmod +3、25c-2 pwproj +2、wave-B feedback +1；自定义项只扩 hpsi 入参，不新增 tool）。
-FROZEN_TOOLS = (
-    "init_session", "list_sessions", "session_status", "setup", "clean", "close",
-    "allocate_eigensolve", "allocate_kb", "allocate_rho", "allocate_potential",
-    "allocate_forces", "allocate_stress", "execute_sequence", "edit_operator_expression", "save_mod", "load_mod",
-    "list_mods", "read_upf",
-    "make_mp_kmesh", "generate_gbas_k", "estimate_nbands", "calc_vnn", "calc_symmetry_ops",
-    "eigensolve", "hpsi", "rayleigh_ritz", "accept_wfc", "rho_from_wfc", "potential_grid",
-    "grid_to_g", "g_to_grid", "forces", "calc_stress", "pwproj", "calc_occupation", "accumulate_rho",
-    "calc_energy", "calc_drho", "check_rho_e_conv", "mix_rho", "init_wfc", "solve_warm",
-    "init_rho_from_atomic", "init_kbproj_vloc_core_tables", "init_pwproj_tables", "init_gplusk_ekin_kb",
-    "calc_vh_vloc_vxc", "set_positions_charges", "symmetrize_rho_g", "inspect_field",
-    "push_field", "performance_report", "run_scf_to_convergence", "validate_forces_fd",
-    "validate_stress_fd", "submit_feedback", "select_stage", "list_tools_paged",
-)
+#: tool 面逐字冻结锚点在 test_mcp_server_mod_client.py::FROZEN_TOOLS；本模块用动态 TOOL_NAMES 对照。
 
 #: 项级契约记录的物理五要素（与 metadata schema 同一组键）。
 METADATA_FIVE = ("quantity", "symbol", "physical_description", "units", "format")
@@ -252,7 +238,7 @@ async def _measure(backend: str) -> dict:
         session_id = str(opened["context"]["session_id"])
         try:
             report = await bridge.call(
-                "run_scf_to_convergence",
+                "run_to_convergence",
                 session_id=session_id,
                 config=wire(raw),
                 use_nlcc=False,
@@ -532,14 +518,14 @@ def test_pending_replace_edit_and_reset_semantics(backend: str) -> None:
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.timeout(1800)
 def test_custom_metadata_and_frozen_tool_surface(backend: str) -> None:
-    """``tools/list`` 仍 55 逐字；phase 1/2 的 metadata 五要素 + 描述符 + 指引齐全。"""
+    """``tools/list`` 与 ``TOOL_NAMES`` 逐字一致；phase 1/2 的 metadata 五要素 + 描述符 + 指引齐全。"""
     reason = _skip_reason(backend)
     if reason is not None:
         pytest.skip(reason)
     measured = _measured(backend)
 
     names = tuple(name for name in measured["names"] if name != "select_tool_group")
-    assert names == FROZEN_TOOLS, (
+    assert names == TOOL_NAMES, (
         f"{backend}: tool 面变了（{len(names)} 个）——"
         "自定义项只扩 hpsi 入参，不新增 tool"
     )

@@ -39,14 +39,24 @@ if TYPE_CHECKING:
 
 #: session 实现对象上的私有元数据槽名（Python 小元数据；**不**新建驻留 C++ 槽，ADR-0053 D1）。
 _FORCES_SPECIES_ATTR = "_forces_species_meta"
+_FORCES_PRESENCE_ATTR = "_forces_presence_mask"
 _MAPPING_ATTR = "_atomic_radial_mapping"
 
 
-def record_species_meta(session: object, species_index: object, natom: int, nspecies: int) -> None:
+def record_species_meta(
+    session: object,
+    species_index: object,
+    natom: int,
+    nspecies: int,
+    presence: object = None,
+) -> None:
     """记录 ``allocate_forces`` 的物种聚簇序（mapping 构建期 ``species_index`` 校验用）。
 
     空 ``species_index`` = 单袋惯例 ⇒ 全部原子归物种 0；非空须长 ``natom``。元数据是 int 小表，
     存于 session 实现对象（Python 侧），与 C++ 的 ``prepare_forces`` 状态同源。
+
+    ``presence``（可选，``(nspecies,)`` uint8，1 = 该物种有 NLCC 芯）：同时记一份 O(nspecies)
+    小元数据，供 box 应力守卫零字段读取判"有无芯"（不触发 MPI 大场 fetch / GPU D2H）。
     """
     index = np.asarray(species_index, dtype=np.int64).ravel()
     if index.size == 0:
@@ -55,6 +65,16 @@ def record_species_meta(session: object, species_index: object, natom: int, nspe
         raise ValueError(f"species_index 长度 {index.size} != natom {int(natom)}")
     owner = getattr(session, "_impl", session)
     setattr(owner, _FORCES_SPECIES_ATTR, (index.copy(), int(natom), int(nspecies)))
+    if presence is not None:
+        mask = np.asarray(presence, dtype=np.uint8).reshape(-1)
+        setattr(owner, _FORCES_PRESENCE_ATTR, mask.copy())
+
+
+def forces_presence(session: object) -> NDArray[np.uint8] | None:
+    """取 ``allocate_forces`` 记录的 ``presence`` 掩码；未记录返回 ``None``（不猜）。"""
+    owner = getattr(session, "_impl", session)
+    mask = getattr(owner, _FORCES_PRESENCE_ATTR, None)
+    return None if mask is None else np.asarray(mask, dtype=np.uint8).reshape(-1)
 
 
 def species_meta(session: object) -> tuple[NDArray[np.int64], int, int]:
@@ -220,7 +240,7 @@ class PwprojOps:
 
     # ---- 驻留视图（threads 零拷贝视图；MPI 经数据平面归并快照）---------------------
     def pwproj_radial(self, kappa: int = 0) -> NDArray[np.float64]:
-        """物种 κ 的 ``r·f(r)`` 通道表（长 ``nchan_κ·nmesh_κ``，每通道一张串联，可写）。"""
+        """物种 κ 的 ``r·f(r)`` 通道表（长 ``nchan_κ·nmesh_κ``，每通道一张串联；只读视图）。"""
         rpc = self._pwproj_rpc()
         if rpc is not None:
             return rpc.pwproj_radial(int(kappa))
@@ -241,14 +261,14 @@ class PwprojOps:
         return self._pwproj_context().pwproj_radial_indices(int(kappa))
 
     def pwproj_grid_radius(self, kappa: int = 0) -> NDArray[np.float64]:
-        """物种 κ 的径向网格 r（Bohr，长 ``nmesh_κ``，可写）。"""
+        """物种 κ 的径向网格 r（Bohr，长 ``nmesh_κ``；只读视图）。"""
         rpc = self._pwproj_rpc()
         if rpc is not None:
             return rpc.pwproj_grid_radius(int(kappa))
         return self._pwproj_context().pwproj_grid_radius(int(kappa))
 
     def pwproj_grid_weights(self, kappa: int = 0) -> NDArray[np.float64]:
-        """物种 κ 的径向求积权重（长 ``nmesh_κ``；rab 或重采样节点权重，可写）。"""
+        """物种 κ 的径向求积权重（长 ``nmesh_κ``；rab 或重采样节点权重；只读视图）。"""
         rpc = self._pwproj_rpc()
         if rpc is not None:
             return rpc.pwproj_grid_weights(int(kappa))
@@ -267,36 +287,39 @@ class PwprojOps:
             return rpc.pwproj_p(int(ik))
         return self._pwproj_context().pwproj_p(int(ik))
 
-    # ---- push 写点（threads push = 零拷贝视图写；MPI push = 逆置换 + PUSH_FIELD）-----
+    # ---- push 写点（threads push = 内部写句柄零拷贝写、返回只读视图；MPI = 逆置换 + PUSH_FIELD）----
     def push_pwproj_radial(self, kappa: int, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``pwproj_radial(kappa)``（r·f 通道表串联），返回写入的视图/数组。"""
+        """写 ``pwproj_radial(kappa)``（r·f 通道表串联），返回只读视图/数组。"""
         rpc = self._pwproj_rpc()
         if rpc is not None:
             return rpc.push_pwproj_radial(int(kappa), values)
-        view = self.pwproj_radial(int(kappa))
+        view = self._pwproj_context().pwproj_radial(int(kappa), writeable=True)
         view[:] = values
+        view.setflags(write=False)
         return view
 
     def push_pwproj_grid_radius(
         self, kappa: int, values: NDArray[np.float64]
     ) -> NDArray[np.float64]:
-        """写 ``pwproj_grid_radius(kappa)``（径向网格 r），返回写入的视图/数组。"""
+        """写 ``pwproj_grid_radius(kappa)``（径向网格 r），返回只读视图/数组。"""
         rpc = self._pwproj_rpc()
         if rpc is not None:
             return rpc.push_pwproj_grid_radius(int(kappa), values)
-        view = self.pwproj_grid_radius(int(kappa))
+        view = self._pwproj_context().pwproj_grid_radius(int(kappa), writeable=True)
         view[:] = values
+        view.setflags(write=False)
         return view
 
     def push_pwproj_grid_weights(
         self, kappa: int, values: NDArray[np.float64]
     ) -> NDArray[np.float64]:
-        """写 ``pwproj_grid_weights(kappa)``（径向求积权重），返回写入的视图/数组。"""
+        """写 ``pwproj_grid_weights(kappa)``（径向求积权重），返回只读视图/数组。"""
         rpc = self._pwproj_rpc()
         if rpc is not None:
             return rpc.push_pwproj_grid_weights(int(kappa), values)
-        view = self.pwproj_grid_weights(int(kappa))
+        view = self._pwproj_context().pwproj_grid_weights(int(kappa), writeable=True)
         view[:] = values
+        view.setflags(write=False)
         return view
 
     # ---- 内部 ---------------------------------------------------------------------

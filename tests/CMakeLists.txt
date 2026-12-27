@@ -43,6 +43,9 @@ adm_add_unit_test(communication_domain_test)
 # （serial 变体 1 rank → 严格档；_mpi2 变体 2 rank → 放松档）。实现见 tests/tolerance_mode.h。
 adm_add_unit_test(tolerance_mode_test)
 adm_add_unit_test(comm_ops_test)
+# 小盒 ↔ slab 交换：ADR-0079 D2 的 setup 期 alltoallv int 计数/位移表（派生表不变量 + 正/反向
+# 逐位 + 重叠盒 += 累加）。换向/累加语义原本只有 Python/binding 面消费，C++ 侧无覆盖。
+adm_add_unit_test(box_exchange_test)
 adm_add_unit_test(fft_transpose_test)
 # 转置测试含 Python wave-2/22 转置的基准对照（tests/data/fft_transpose，见其 README）。
 target_compile_definitions(fft_transpose_test PRIVATE
@@ -810,6 +813,7 @@ endif()
 # 列块 = 单物种结果首尾相接（逐位）、零通道与空球退化、备料期乱序 l/ζ 与形状不符拒绝、
 # prepare/调用守卫（death test）。
 adm_add_unit_test(context_pwproj_test)
+adm_add_unit_test(context_boxes_test)
 target_compile_definitions(context_pwproj_test PRIVATE
   ADM_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
 if(ADM_HAS_MPI)
@@ -869,3 +873,84 @@ target_compile_definitions(rpc_codec_test PRIVATE
 add_executable(rpc_frame_echo rpc_frame_echo.cpp)
 target_link_libraries(rpc_frame_echo PRIVATE adm_kernel::adm_kernel)
 target_compile_options(rpc_frame_echo PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
+# 三次样条基础设施（wave-18/A1，ADR-0058 D2）：1D 标量/向量值 + 3D 张量积。
+# 纯标量、无通信（MPI 构建下 2 rank 重跑同一逻辑，文件/结果与 rank 数无关）。
+adm_add_unit_test(cubic_spline_test)
+
+# 盒求积核（wave-21/W1，ADR-0060 D2/D3/D10/D11）：格点无关批量加权内积 ⟨f|g⟩=Σ conj(f)·g·w。
+# 合成点+权重精确整数锚点（常数/线性/二次/共轭约定/分配律）+ 多盒批 vs 单盒逐位 + 负例形状拒绝
+# + 集体守卫（rank 间盒数不一致/对端局部非法均全 rank 一致抛）+ MPI 结果全 rank 可见且与串行
+# 逐位一致（mpirun -n 2/4 变体；探针行供 tests/python/test_box_quadrature_mpi.py 对拍 numpy）。
+adm_add_unit_test(box_quadrature_test)
+if(ADM_HAS_MPI)
+  add_test(NAME box_quadrature_test_mpi4
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:box_quadrature_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(box_quadrature_test_mpi4 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
+    TIMEOUT 300)
+  set_tests_properties(box_quadrature_test_mpi2 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1"
+    TIMEOUT 300)
+endif()
+
+# 周期均匀网格批量插值核（wave-21/W2，ADR-0060 D2/D3/D10/D11）：消费既有 CubicSpline3D
+# （Hermite 8 表，禁第二套样条）+ pad+wrap 值周期 + 分数坐标（行向量 cell）；解析参照独立
+# （分数坐标采样 + 测试侧独立高斯消元）、跨缝/三斜胞/4 阶收敛、复场手算小例与实虚分别插值
+# 逐位、缝处值连续/导数不连续、负例拒绝（每轴 < 3 / 形状 / cell 奇异 / 标量档不匹配）、
+# 空批/非有限坐标、预建复用逐位确定性 + 建表 vs 求值耗时实测。本地核（无通信）：MPI 构建下
+# 2 rank 重跑同一逻辑（结果与 rank 数无关）。
+adm_add_unit_test(grid_interpolate_test)
+
+# 短程径向势 v_sr 的径向傅里叶变换核（wave-22/B2b，ADR-0064 D6.5 / 设计问 5.1）：v̂_sr(q) =
+# 4π∫₀^{rc} v_sr(r)·sinc(qr)·r²dr（S1 v_sr 样条消费 + 分段 8 点 Gauss–Legendre 求积）。
+# 解析高斯 FT 参照（独立已知闭式，禁只靠同实现互证）+ rc 截断 + 空批 + 负例拒绝。本地核
+# （无通信）：MPI 构建下 2 rank 重跑同一逻辑（结果与 rank 数无关）。
+adm_add_unit_test(short_radial_fourier_test)
+
+# 任意点集波函数取值核（wave-21/W4，ADR-0063 D3、ADR-0060 D2/D10/D11）：
+# ψ(r_p)=Σ_G c_G·e^{iG·r}（exp(+iG·r)，无 1/√Ω）——单 G 解析锚点（相位符号 +i 锚定）、
+# 多 G 手算小例与布局 result[b·n+p]、测试侧手写复数乘法独立参照、分块边界跨块（ng=20000,
+# n=120）、空批/ng=0 显式写零、形状/溢出拒绝、NaN/∞ 传播、重复调用逐位一致 + 摘要行
+# （线程数逐位不变性：外部 OMP_NUM_THREADS=1/2/4 跑本二进制对照摘要，核内无线程数形参）。
+# 本地核（无通信）：MPI 构建下 2 rank 重跑同一逻辑（结果与 rank 数无关）。
+adm_add_unit_test(spectral_sum_test)
+
+# 盒局域 3D FFT 核（wave-22/B3，ADR-0064 D2/D6.3/D6.5）：BoxFft RAII plan 缓存 + 批量
+# fft_boxes_to_g/fft_g_to_boxes（复用 fft_kernel.h 唯一 FFT 机器，禁第二套）。测试侧手写
+# 朴素 3D DFT oracle（正/逆/roundtrip）、double/complex128 双档、空批/负例、同值重 prepare
+# 不重建 + act 零重建计量、重复调用逐位一致 + 摘要行（外部 OMP_NUM_THREADS=1/2/4 子进程
+# 对照）、MPI 构建 2 rank / 真 mpirun 1/2/4 各 rank 本地调用逐位一致（摘要行）。
+adm_add_unit_test(box_fft_test)
+
+# 盒局域 KB 窗 NUFFT 核（wave-22/B3，设计问 2.2 U5 / 问 2.3）：BoxSpectral RAII 窗/去卷积表
+# + spread_g_to_boxes（type-2）/ gather_boxes_to_g（type-1 离散伴随）。oracle = W4
+# spectral_sum（公度 + 非公度 G）；w=8 ≤1e-8、w=12 ≤1e-12 实测硬门；伴随内积恒等式；
+# ng=0/空批/NaN 传播/负例；同值重 prepare 不重建；重复调用逐位一致 + 摘要行。
+adm_add_unit_test(box_spectral_test)
+adm_add_unit_test(box_coupling_test)
+# C20（ADR-0077 D3-b/D5 步骤 1）：∇βY 表与 calc_force_nonlocal_box。
+adm_add_unit_test(box_force_test)
+# wave-38/RS-C1：Wang 带限投影子构造（w_m'·m）C++ 单测（r_c > r_0 拒绝 / r > rc 截断 / q=0 投影恒等式）。
+adm_add_unit_test(box_cache_mask_test)
+# wave-39/W6-3a（ADR-0085 A3.3 G-C/G-D）：通用二次型收缩与 G 空间形式因子力/能独立参考对拍。
+adm_add_unit_test(quadratic_contract_test)
+
+
+# 小盒策略 act 的 server 侧协议骨架（wave-22/B6a-1b）：四 op 未就绪状态码/结构不符 fail-fast/
+# 盒→rank 计划集体守卫/reply 信封 schema；仅协议骨架（无 act 数值）。直接编译 server 源文件
+# `box_kernels.cpp` 到测试目标（server 侧无独立库；依赖仅 adm_kernel + comm_ops）。
+add_executable(box_kernels_skeleton_test box_kernels_skeleton_test.cpp
+               ${PROJECT_SOURCE_DIR}/server/box_kernels.cpp)
+target_link_libraries(box_kernels_skeleton_test PRIVATE adm_test_main)
+target_include_directories(box_kernels_skeleton_test PRIVATE "${PROJECT_SOURCE_DIR}")
+target_compile_options(box_kernels_skeleton_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+gtest_discover_tests(box_kernels_skeleton_test)
+if(ADM_HAS_MPI)
+  add_test(NAME box_kernels_skeleton_test_mpi2
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS}
+                   $<TARGET_FILE:box_kernels_skeleton_test> ${MPIEXEC_POSTFLAGS})
+  set_tests_properties(box_kernels_skeleton_test_mpi2 PROPERTIES
+    ENVIRONMENT "OMPI_MCA_mca_base_component_show_load_errors=0;ADM_TEST_MPI_MODE=1")
+endif()

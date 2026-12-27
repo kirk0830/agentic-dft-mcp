@@ -90,8 +90,10 @@ std::size_t fft_transpose_scratch_count(const FftGridRankPartition& part,
 // 内核侧契约 = 转置层布局（is_transpose_layout_valid）+ 单带单 k（nk ∈ {0,1}，nk==0 仅当本
 // rank 无本地系数）+ 每 rank 至少一个 z 平面（nrank ≤ nz，与 Python 参考的前置条件一致）。
 // 转置层不查 nk/nz≥nrank（它与 k 无关），故这两条由本函数补。
+// count_scratch：caller-owned owner 计数工作区（长 ≥ part.nrank；ADR-0079 D3）。
 bool is_fft_kernel_valid(const FftGridRankPartition& part, const PlanewaveParallelMapping& map,
-                         std::size_t ngrid_x, std::size_t ngrid_y, std::size_t ngrid_z) noexcept;
+                         std::size_t ngrid_x, std::size_t ngrid_y, std::size_t ngrid_z,
+                         std::span<std::size_t> count_scratch) noexcept;
 
 // 实空间网格场 → 倒空间系数，field_G = fftn(field_r)/npt（单带单 k）。
 //
@@ -109,6 +111,8 @@ bool is_fft_kernel_valid(const FftGridRankPartition& part, const PlanewaveParall
 //   stick_work     倒空间工作缓冲（长 ns_local·nz，**同上**）
 //   send_buf/recv_buf  转置 scratch（两方向复用，长 ≥ max(ns_total·nplane_local, ns_local·nz)）
 //   plans          make_fft_plans 建好的正向 plan 缓存（只读，故意 const：热路径不可能重建 plan）
+//   taken_scratch/locals_scratch/count_scratch  布局校验工作区（caller-owned、setup 定尺复用；
+//                  契约同 is_transpose_layout_valid，ADR-0079 D3：热路径零校验分配）
 //
 // 集合语义：转置内部收发一次 alltoallv，**所有 rank 无条件进**（零棒 rank 也进，否则死锁；
 // 集合前提由转置层保证，本层不额外加分支）。空网格（ns_total==0 或 nz==0）是各 rank 同时
@@ -119,7 +123,9 @@ void fft_grid_to_g(const CommunicationDomain& cd, const FftGridRankPartition& pa
                    std::span<const std::complex<double>> field_grid,
                    std::span<std::complex<double>> field_g, Buffer<std::complex<double>>& slab_work,
                    Buffer<std::complex<double>>& stick_work, Buffer<std::complex<double>>& send_buf,
-                   Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans);
+                   Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans,
+                   std::span<char> taken_scratch, std::span<std::size_t> locals_scratch,
+                   std::span<std::size_t> count_scratch);
 
 // 倒空间系数 → 实空间网格场，field_r = npt·ifftn(field_G)（单带单 k；fft_grid_to_g 的逆）。
 //
@@ -133,6 +139,8 @@ void fft_g_to_grid(const CommunicationDomain& cd, const FftGridRankPartition& pa
                    std::span<std::complex<double>> field_grid,
                    Buffer<std::complex<double>>& slab_work,
                    Buffer<std::complex<double>>& stick_work, Buffer<std::complex<double>>& send_buf,
-                   Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans);
+                   Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans,
+                   std::span<char> taken_scratch, std::span<std::size_t> locals_scratch,
+                   std::span<std::size_t> count_scratch);
 
 } // namespace adm

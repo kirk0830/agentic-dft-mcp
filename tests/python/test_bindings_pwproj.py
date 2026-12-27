@@ -68,16 +68,17 @@ def fill_staging(context):
     mesh_rab = np.full(MESH_SIZE, 0.05, dtype=np.float64)
     channels = gaussian_channels(mesh_r)
 
-    radial_view = context.pwproj_radial(0).reshape(2, MESH_SIZE)
+    # 内部写句柄：绑定层对外递出只读（ADR-0072 D5），staging 经 writeable=True 供数。
+    radial_view = context.pwproj_radial(0, writeable=True).reshape(2, MESH_SIZE)
     for channel, values in enumerate(channels):
         radial_view[channel, :] = values["radial"]
-    context.pwproj_grid_radius(0)[:] = mesh_r
-    context.pwproj_grid_weights(0)[:] = mesh_rab
+    context.pwproj_grid_radius(0, writeable=True)[:] = mesh_r
+    context.pwproj_grid_weights(0, writeable=True)[:] = mesh_rab
 
     positions = np.array([[0.7, -0.3, 1.1]], dtype=np.float64)
-    context.positions()[:] = positions
+    context.positions(writeable=True)[:] = positions
 
-    shifted = context.g_shifted(0)
+    shifted = context.g_shifted(0, writeable=True)
     rows = np.arange(shifted.shape[0], dtype=np.float64)[:, None]
     gk_cart = np.hstack(
         (
@@ -104,14 +105,18 @@ def test_prepare_shape_bookkeeping():
     assert context.pwproj_radial_indices(0).tolist() == [0, 0]
 
 
-def test_staging_views_are_zero_copy_and_writable():
+def test_staging_views_are_zero_copy_read_only_with_internal_write_handle():
     context = build_context()
     first = context.pwproj_radial(0)
     second = context.pwproj_radial(0)
     assert first.shape == (2 * MESH_SIZE,)
-    assert first.flags.writeable
+    assert not first.flags.writeable
     assert first.ctypes.data == second.ctypes.data
     assert np.shares_memory(first, second)
+    with pytest.raises(ValueError):
+        first[0] = 1.0
+    internal = context.pwproj_radial(0, writeable=True)
+    assert internal.flags.writeable and np.shares_memory(internal, first)
 
     angular = context.pwproj_angular_momenta(0)
     indices = context.pwproj_radial_indices(0)
@@ -139,7 +144,8 @@ def test_pwproj_overwrites_resident_slot():
     context = build_context()
     _channels, _positions, _gk_cart, _mesh_r, _mesh_rab = fill_staging(context)
     slot = context.pwproj_p(0)
-    slot[:] = np.complex128(-12345.5 + 6789.25j)
+    assert not slot.flags.writeable
+    context.pwproj_p(0, writeable=True)[:] = np.complex128(-12345.5 + 6789.25j)
     context.pwproj(0)
     assert not np.any(slot == np.complex128(-12345.5 + 6789.25j))
 

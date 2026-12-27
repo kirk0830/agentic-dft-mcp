@@ -405,7 +405,9 @@ struct Workspace {
           stick_work(part.ns_local * layout.ngrid_z),
           send_buf(std::max(part.ns_total * part.nplane_local, part.ns_local * layout.ngrid_z)),
           recv_buf(std::max(part.ns_total * part.nplane_local, part.ns_local * layout.ngrid_z)),
-          plans(adm::FFT_PLAN_COUNT) {
+          // ADR-0079 D3：校验工作区 caller-owned、setup 定尺复用（测试侧本地持有）。
+          validate_taken(plane_size(layout), 0), validate_locals(part.ns_local, 0U),
+          validate_counts(part.nrank, 0U), plans(adm::FFT_PLAN_COUNT) {
         adm::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
                             part.ns_local, slab_work, stick_work, plans);
     }
@@ -421,6 +423,9 @@ struct Workspace {
     adm::Buffer<Complex> stick_work;
     adm::Buffer<Complex> send_buf;
     adm::Buffer<Complex> recv_buf;
+    std::vector<char> validate_taken;
+    std::vector<std::size_t> validate_locals;
+    std::vector<std::size_t> validate_counts;
     adm::Buffer<fftw_plan> plans;
 };
 
@@ -521,6 +526,19 @@ bool reconstruct_sphere(const HamiltonianGolden& serial, const Layout& layout, S
     return std::is_sorted(sphere.flat.begin(), sphere.flat.end());
 }
 
+//: ADR-0079 D3：C++ 校验函数收 caller-owned owner 计数工作区（测试侧临时分配）。
+bool partition_valid(const adm::FftGridRankPartition& part) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_partition_valid(part, ns_counted);
+}
+
+bool kernel_valid(const adm::FftGridRankPartition& part, const adm::PlanewaveParallelMapping& map,
+                  const Layout& layout) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
+                                    ns_counted);
+}
+
 //: a3 逐 k 本地 map（nk=1）；零本地行退化为 nk=1/ngmax=0 的空 map（ADR-0035 合法）。
 bool make_local_mapping(const Sphere& sphere, const Layout& layout,
                         const adm::FftGridRankPartition& part, adm::PlanewaveParallelMapping& map) {
@@ -548,8 +566,7 @@ bool make_local_mapping(const Sphere& sphere, const Layout& layout,
     map.g_index_glb.assign(local_glb.begin(), local_glb.begin() + local_count);
     map.g_index_fft.assign(local_fft.begin(), local_fft.begin() + local_count);
     map.g_index_grid.assign(local_grid.begin(), local_grid.begin() + local_count);
-    return adm::is_mapping_valid(map) &&
-           adm::is_fft_kernel_valid(part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z);
+    return adm::is_mapping_valid(map) && kernel_valid(part, map, layout);
 }
 
 //: 本地行 → 全局球 ordinal（生产 flat 语义 ↔ golden ordinal 语义的显式 searchsorted 置换）。
@@ -703,7 +720,7 @@ bool prepare(const char* name, const adm::CommunicationDomain& cd, HamiltonianSe
     setup.layout.stick_len = setup.golden.stick_len;
     setup.layout.stick_columns = setup.golden.stick_columns;
     setup.part = make_partition(setup.layout, cd);
-    if (!adm::is_fft_partition_valid(setup.part) || setup.part.stick_owner != setup.golden.owner ||
+    if (!partition_valid(setup.part) || setup.part.stick_owner != setup.golden.owner ||
         setup.part.nplane_per_rank != setup.golden.nplane) {
         return false;
     }
@@ -758,7 +775,8 @@ void call_potential(const adm::CommunicationDomain& cd, HamiltonianSetup& setup,
                         setup.layout.ngrid_z, column_span(setup.layout), coefficients, nband,
                         potential, result, band_potential, setup.work->slab_work,
                         setup.work->stick_work, setup.work->send_buf, setup.work->recv_buf,
-                        setup.work->plans);
+                        setup.work->plans, setup.work->validate_taken, setup.work->validate_locals,
+                        setup.work->validate_counts);
 }
 
 void call_kb(const adm::CommunicationDomain& cd, const HamiltonianSetup& setup,
@@ -791,8 +809,9 @@ void call_full(const adm::CommunicationDomain& cd, HamiltonianSetup& setup,
               setup.layout.ngrid_z, column_span(setup.layout), coefficients, nband,
               const_span(setup.kinetic), potential, projectors, kb_rank, blocks, offsets,
               setup.golden.volume, result, setup.work->slab_work, setup.work->stick_work,
-              setup.work->send_buf, setup.work->recv_buf, setup.work->plans, band_potential,
-              overlap, projected);
+              setup.work->send_buf, setup.work->recv_buf, setup.work->plans,
+              setup.work->validate_taken, setup.work->validate_locals, setup.work->validate_counts,
+              band_potential, overlap, projected);
 }
 
 //: 把 golden 的本地序数组（golden 行序）重排到 a3 本地行序（按 ordinal 显式置换）。
@@ -1219,7 +1238,7 @@ TEST(HpsiDualLayoutTest, ZeroRowAndZeroStickRanksEnterCollectiveCalls) {
     layout.stick_len = small->union_lengths;
     layout.stick_columns = small->union_columns;
     const adm::FftGridRankPartition part = make_partition(layout, cd);
-    ASSERT_TRUE(adm::is_fft_partition_valid(part));
+    ASSERT_TRUE(partition_valid(part));
 
     Sphere sphere;
     sphere.flat = small->sphere_index[0];
@@ -1275,8 +1294,8 @@ TEST(HpsiDualLayoutTest, ZeroRowAndZeroStickRanksEnterCollectiveCalls) {
               const_span(coefficients), nband, const_span(kinetic), const_span(potential),
               const_span(projectors), kb_rank, coupling_blocks, coupling_offsets, 17.5,
               mutable_span(result), work.slab_work, work.stick_work, work.send_buf, work.recv_buf,
-              work.plans, mutable_span(band_potential), mutable_span(overlap),
-              mutable_span(projected));
+              work.plans, work.validate_taken, work.validate_locals, work.validate_counts,
+              mutable_span(band_potential), mutable_span(overlap), mutable_span(projected));
 
     for (const Complex& value : result) {
         ASSERT_TRUE(std::isfinite(value.real()) && std::isfinite(value.imag()));
@@ -1346,8 +1365,9 @@ TEST(HpsiDualLayoutTest, PoisonScratchTailSentinelAndEmptyBands) {
               const_span(entry.potential_grid), empty_complex, 0,
               std::span<const std::span<const double>>{}, std::span<const std::size_t>{},
               setup.golden.volume, empty_complex, setup.work->slab_work, setup.work->stick_work,
-              setup.work->send_buf, setup.work->recv_buf, setup.work->plans, empty_complex,
-              empty_complex, empty_complex);
+              setup.work->send_buf, setup.work->recv_buf, setup.work->plans,
+              setup.work->validate_taken, setup.work->validate_locals, setup.work->validate_counts,
+              empty_complex, empty_complex, empty_complex);
     adm::hpsi_kinetic(empty_complex, empty_real, 0, empty_complex);
     adm::hpsi_kb(cd, empty_complex, 0, empty_complex, 0, std::span<const std::span<const double>>{},
                  std::span<const std::size_t>{}, setup.golden.volume, empty_complex, empty_complex,

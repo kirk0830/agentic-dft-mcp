@@ -150,8 +150,9 @@ def eigensolve_fields(
     iterations: int = 5,
     expansion: int = EXPANSION,
     subspace: int = 4,
+    residual_tolerance: float = 1e-6,
 ) -> list[object]:
-    return [ik, nband, tolerance, iterations, expansion, subspace]
+    return [ik, nband, tolerance, iterations, expansion, subspace, residual_tolerance]
 
 
 def rho_fields(
@@ -352,43 +353,49 @@ def fill_reference_state(reference: Any) -> None:
     确定性数组。物理保真度由既有 `tests/python/test_session` 套件负责；本门只验"搬过去的数据一字不差"。
     """
     rng = np.random.default_rng(STATE_SEED)
+    context = reference._impl._context  # noqa: SLF001 - 测试侧取驻留块写点
     reciprocal = np.asarray(reference.reciprocal(), dtype=np.float64).reshape(3, 3)
     k_cart = np.asarray(K_CART, dtype=np.float64).reshape(-1, 3)
     for ik in range(reference.nk):
         triples = np.asarray(reference.map_wave(ik).g_miller_index).reshape(-1, 3)
         g_cart = triples @ reciprocal + k_cart[ik]
-        reference.g_shifted(ik)[:] = g_cart
-        reference.kinetic(ik)[:] = 0.5 * np.einsum("ij,ij->i", g_cart, g_cart)
-        reference.kb_p(ik)[:] = noise(rng, reference.kb_p(ik).shape)
-        reference.wfc(ik)[:] = noise(rng, reference.wfc(ik).shape)
+        reference.push_g_shifted(ik, g_cart)
+        reference.push_kinetic(ik, 0.5 * np.einsum("ij,ij->i", g_cart, g_cart))
+        # 无公开 push_kb_p（kb_p 由驻留算 P 内核写）⇒ 夹具经 context 内部写句柄供数。
+        context.kb_p(ik, writeable=True)[:] = noise(rng, reference.kb_p(ik).shape)
+        reference.push_wfc(ik, noise(rng, reference.wfc(ik).shape))
     # 25e-3b：全矩阵 push 面已删 ⇒ 耦合经 threads context 逐物种块写点供数（单物种：单块 = rank²）。
     width = int(reference.kb_c_block(0).shape[0])
     coupling = rng.standard_normal((width, width))
-    context = reference._impl._context  # noqa: SLF001 - 测试侧取驻留块写点
     context.push_kb_c_block(0, (coupling + coupling.T).reshape(-1))  # 对称 ⇒ KB 非局部项 Hermitian
     slab = reference.nplane_local * reference.ngrid_x * reference.ngrid_y
-    reference.rho_grid()[:] = np.abs(rng.standard_normal(slab))
-    reference.rho_complex()[:] = noise(rng, (slab,))
-    for name in ("rho_g", "vh_g", "vloc_g", "vxc_g"):
-        view = getattr(reference, name)()
-        view[:] = noise(rng, view.shape)
-    reference.vxc_grid()[:] = np.abs(rng.standard_normal(reference.vxc_grid().size))
-    view = reference.vxc_complex()
-    view[:] = noise(rng, view.shape)
-    reference.positions()[:] = np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]], dtype=np.float64)
-    reference.charges()[:] = np.array([4.0, 4.0], dtype=np.float64)
+    reference.push_rho_grid(np.abs(rng.standard_normal(slab)))
+    reference.push_rho_complex(noise(rng, (slab,)))
+    for name in ("rho_g", "vh_g", "vloc_g"):
+        catch = getattr(reference, name)()
+        getattr(reference, f"push_{name}")(noise(rng, catch.shape))
+    context.vxc_g(writeable=True)[:] = noise(rng, reference.vxc_g().shape)
+    reference.push_vxc_grid(np.abs(rng.standard_normal(reference.vxc_grid().size)))
+    context.vxc_complex(writeable=True)[:] = noise(rng, reference.vxc_complex().shape)
+    reference.push_positions(
+        np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]], dtype=np.float64)
+    )
+    reference.push_charges(np.array([4.0, 4.0], dtype=np.float64))
     for species in range(reference.forces_nspecies):
         for name in ("vloc_form_factor", "core_form_factor"):  # complex128
-            view = getattr(reference, name)(species)
-            if view.size:
-                view[:] = noise(rng, view.shape)
+            catch = getattr(reference, name)(species)
+            if catch.size:
+                getattr(reference, f"push_{name}")(species, noise(rng, catch.shape))
         # 25e-1a：pwproj 径向三场确定性填值（F 组径向表唯一来源；D 径向四槽 25e-3b 已删）。
-        view = reference.pwproj_radial(species)
-        view[:] = noise(rng, view.shape).real
-        view = reference.pwproj_grid_radius(species)
-        view[:] = np.linspace(0.1, 2.0, view.size)
-        view = reference.pwproj_grid_weights(species)
-        view[:] = np.linspace(1e-3, 2e-3, view.size)
+        reference.push_pwproj_radial(
+            species, noise(rng, reference.pwproj_radial(species).shape).real
+        )
+        reference.push_pwproj_grid_radius(
+            species, np.linspace(0.1, 2.0, reference.pwproj_grid_radius(species).size)
+        )
+        reference.push_pwproj_grid_weights(
+            species, np.linspace(1e-3, 2e-3, reference.pwproj_grid_weights(species).size)
+        )
 
 
 def noise(rng: np.random.Generator, shape: tuple[int, ...]) -> np.ndarray:

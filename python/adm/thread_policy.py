@@ -9,7 +9,7 @@
   （:func:`merge_rank_env`），但若显式线程数令 ``P × blas × fft > budget``：
   默认发 ``RuntimeWarning``；环境变量 ``ADM_THREAD_STRICT=1`` 时升级为 ``ValueError``。
 - :func:`set_current_process_blas_threads` 是进程内 OpenBLAS 线程数 ctypes setter 的**唯一实现**
-  （k 并行 worker 经 ``adm.scf.run_scf._kparallel._limit_worker_blas_threads`` 薄包装调用）。
+  （k 并行 worker 经 ``adm.scf.driver._kparallel._limit_worker_blas_threads`` 薄包装调用）。
 - :func:`resolve_process_blas_threads` 按 OpenBLAS env 优先级解析当前进程实际线程数；
   :func:`assert_no_oversubscription` 是并行线程超订 fail-fast 校验的**唯一实现**
   （runner 与 ``tests/python/conftest.py`` guard 共用同一口径）。

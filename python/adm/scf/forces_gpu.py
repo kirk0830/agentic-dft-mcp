@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 
     import cupy as cp
 
-__all__ = ["calc_form_factor_force", "calc_nonlocal_force_at_k"]
+__all__ = ["calc_form_factor_force", "calc_nonlocal_force_at_k", "calc_nonlocal_force_box"]
 
 
 def _import_cupy():
@@ -187,4 +187,179 @@ def calc_nonlocal_force_at_k(
         cursor += width
     weighted = cupy.real((quadratic * weights[:, None, None]).sum(axis=0))  # (atoms, 3)
     force = -(float(k_weight) / float(volume)) * weighted
+    return cupy.asnumpy(force)
+
+
+def _box_species_inputs(
+    projection: cp.ndarray, gradient: cp.ndarray, column_offsets: Sequence[int],
+    channels_by_species: Sequence[Sequence[tuple[int, int]]],
+    atoms_by_species: Sequence[int], species_index: cp.ndarray | np.ndarray,
+    occupations: cp.ndarray | np.ndarray,
+) -> tuple[object, object, object, list[list], list[int], int, np.ndarray]:
+    """校验并规整 box 二次型入参（形状/布局/物种分组；返回 device 数组 + 小元数据）。"""
+    cupy = _import_cupy()
+    proj = cupy.asarray(projection, dtype=cupy.complex128)
+    grad = cupy.asarray(gradient, dtype=cupy.complex128)
+    if proj.ndim != 2:
+        raise ValueError(f"projection must be (rank, nband), got {proj.shape}")
+    rank, nband = int(proj.shape[0]), int(proj.shape[1])
+    if tuple(grad.shape) != (rank, nband, 3):
+        raise ValueError(
+            f"gradient shape {tuple(grad.shape)} != (rank, nband, 3) = ({rank}, {nband}, 3)"
+        )
+    species = len(channels_by_species)
+    if len(column_offsets) != species + 1 or len(atoms_by_species) != species:
+        raise ValueError(
+            f"column_offsets({len(column_offsets)}) / atoms_by_species({len(atoms_by_species)}) "
+            f"与物种数 {species} 不自洽"
+        )
+    offsets = [int(value) for value in column_offsets]
+    if offsets[0] != 0 or any(offsets[i] > offsets[i + 1] for i in range(species)):
+        raise ValueError(f"column_offsets 须从 0 起非降，收到 {offsets}")
+    if offsets[-1] != rank:
+        raise ValueError(f"column_offsets 末项 {offsets[-1]} != projection 行数 {rank}")
+    labels = (
+        np.asarray(cupy.asnumpy(species_index))
+        if isinstance(species_index, cupy.ndarray)
+        else np.asarray(species_index)
+    ).reshape(-1)
+    natom = int(sum(int(count) for count in atoms_by_species))
+    if labels.size == 0 and species == 1:
+        labels = np.zeros(natom, dtype=np.int64)
+    if int(labels.size) != natom:
+        raise ValueError(f"species_index 长度 {int(labels.size)} != natom {natom}")
+    weights = cupy.asarray(occupations, dtype=cupy.float64).reshape(-1)
+    if int(weights.size) != nband:
+        raise ValueError(f"occupations 长度 {int(weights.size)} != 带数 {nband}")
+    channels = [list(channels) for channels in channels_by_species]
+    return proj, grad, weights, channels, offsets, natom, labels
+
+
+def _box_channel_quadratic(
+    cupy, proj, grad, weights, coupling, channels, begin: int, stop: int, atom_count: int
+) -> object:
+    """物种列块二次型（逐 ``(l, m, atom)`` 子块；返回 ``(natoms_κ, 3)`` device 累加量）。
+
+    镜像 C++ ``accumulate_nonlocal_force`` 的列走查：每段取耦合块 ``nrdl×nrdl`` 对角子块，算
+    ``Re[conj(u_s)·(C A)_s + conj(A_s)·(C u)_s]`` 并乘占据求和（两项禁漏，``forces.cpp:315-326``）；
+    ``cursor`` 走查终点须等于列块末（布局对账失败即显式报错）。
+    """
+    nband = int(weights.size)
+    per_atom = cupy.zeros((atom_count, 3), dtype=cupy.float64)
+    cursor = begin
+    for level, nrdl in channels:
+        level, nrdl = int(level), int(nrdl)
+        segments = (2 * level + 1) * atom_count
+        width = segments * nrdl
+        block_a = proj[cursor : cursor + width].reshape(segments, nrdl, nband)
+        block_u = grad[cursor : cursor + width].reshape(segments, nrdl, nband, 3)
+        local = cursor - begin
+        sub = coupling[local : local + width, local : local + width].reshape(
+            segments, nrdl, segments, nrdl
+        )
+        step = cupy.arange(segments)
+        diagonal = sub[step, :, step, :]  # (segments, nrdl, nrdl) 逐 (l,m,atom) 子块
+        target_a = cupy.matmul(diagonal, block_a)  # (segments, nrdl, nband)
+        target_u = cupy.matmul(
+            diagonal, block_u.reshape(segments, nrdl, nband * 3)
+        ).reshape(segments, nrdl, nband, 3)
+        terms = (
+            cupy.conj(block_u) * target_a[:, :, :, None]
+            + cupy.conj(block_a)[:, :, :, None] * target_u
+        )
+        quadratic = cupy.sum(cupy.real(terms), axis=1)  # (segments, nband, 3)
+        weighted = cupy.sum(quadratic * weights[None, :, None], axis=1)  # (segments, 3)
+        per_atom += weighted.reshape(2 * level + 1, atom_count, 3).sum(axis=0)
+        cursor += width
+    if cursor != stop:
+        raise ValueError(f"物种通道走查列数 {cursor} != 列块末 {stop}")
+    return per_atom
+
+
+def calc_nonlocal_force_box(
+    projection: cp.ndarray | np.ndarray,
+    gradient: cp.ndarray | np.ndarray,
+    coupling_blocks: Sequence[cp.ndarray | np.ndarray],
+    column_offsets: Sequence[int],
+    channels_by_species: Sequence[Sequence[tuple[int, int]]],
+    atoms_by_species: Sequence[int],
+    species_index: cp.ndarray | np.ndarray,
+    occupations: cp.ndarray | np.ndarray,
+    k_weight: float,
+    volume: float,
+) -> np.ndarray:
+    """盒 KB 非局域力二次型（G8 device 核；镜像 ``forces.cpp:252-334`` ``accumulate_nonlocal_force``）。
+
+    逐式同构 :func:`adm.scf.forces_gpu.calc_nonlocal_force_at_k` 的**二次型段**，但 A/u 来自盒求积
+    （``projection`` ``(rank, nband)`` / ``gradient`` ``(rank, nband, 3)``，源行主序 = KB 列序），
+    不再由 ``coeff·P†`` 现场算（**非第二套力核**——canonical 的 ``(G+k)`` 倒空间梯度路代数不同）：
+
+        F_a -= (w_k/Ω) Σ_n f_n Re[ Σ_{lm} Σ_{ij} C_ij (conj(u_i)·A_j + conj(A_i)·u_j) ]
+
+    列块按 ``column_offsets``（``mapping.type_column_offsets``）逐物种走查；物种 ``κ`` 的列块按
+    ``channels_by_species[κ] = ((l, nrdl), ...)`` 拆成 ``(2l+1, natom_κ, nrdl)`` 通道段，耦合块
+    取各 ``(l, m, atom)`` 的 ``nrdl×nrdl`` 对角子块（镜像 ``forces.cpp:287-330`` 的逐通道走查；
+    跨 ``m``/跨原子耦合不读）。盒求积 A/u 已是全局量，本核**不再归约**（``forces.cpp:421-423``）。
+
+    Args:
+        projection: ``(rank, nband)`` complex device，盒求积 A（源行主序 = KB 列序）。
+        gradient: ``(rank, nband, 3)`` complex device，``u = −∫∇(β·Y)ψ``（三分量）。
+        coupling_blocks: 逐物种 ``(rank_κ, rank_κ)`` float device（驻留 ``kb_c_block``）。
+        column_offsets: 逐物种 KB 列块偏移前缀和（长 ``nspecies+1``，首 0、末 rank）。
+        channels_by_species: 逐物种 ``((l, nrdl), ...)`` 通道布局（``species_channel_layout`` 权威）。
+        atoms_by_species: 逐物种原子数 ``natom_κ``（聚簇序，与 ``species_index`` 标签数对账）。
+        species_index: ``(natom,)`` 逐原子物种号（空长 = 单物种退化）。
+        occupations: ``(nband,)`` 占据数 ``f_nk``（未乘 k 权重；小表）。
+        k_weight / volume: k 权重与该单 k 口径的 1/Ω。
+
+    Returns:
+        ``(natom, 3)`` float64 host 小归约量（Hartree / Bohr）。
+
+    Raises:
+        ValueError: 形状/布局/物种分组不自洽。
+    """
+    cupy = _import_cupy()
+    proj, grad, weights, channels, offsets, natom, labels = _box_species_inputs(
+        projection, gradient, column_offsets, channels_by_species, atoms_by_species,
+        species_index, occupations,
+    )
+    if len(coupling_blocks) != len(channels):
+        raise ValueError(
+            f"coupling_blocks 块数 {len(coupling_blocks)} != 物种数 {len(channels)}"
+        )
+    if not float(volume) > 0.0:
+        raise ValueError(f"volume 必须为正（收到 {volume}）")
+    force = cupy.zeros((natom, 3), dtype=cupy.float64)
+    nband = int(proj.shape[1])
+    if int(proj.shape[0]) == 0 or nband == 0:
+        return cupy.asnumpy(force)
+    weight = float(k_weight) / float(volume)
+    for kappa, species_channels in enumerate(channels):
+        begin, stop = offsets[kappa], offsets[kappa + 1]
+        block_rank = stop - begin
+        atoms = np.flatnonzero(labels == kappa)
+        if int(atoms.size) != int(atoms_by_species[kappa]):
+            raise ValueError(
+                f"物种 {kappa} 的 species_index 标签数 {int(atoms.size)} != "
+                f"atoms_by_species {int(atoms_by_species[kappa])}"
+            )
+        if block_rank == 0:
+            continue
+        expected = sum(
+            (2 * int(level) + 1) * int(atoms.size) * int(nrdl)
+            for level, nrdl in species_channels
+        )
+        if expected != block_rank:
+            raise ValueError(f"物种 {kappa} 通道布局秩 {expected} != KB 列块宽 {block_rank}")
+        coupling = cupy.asarray(coupling_blocks[kappa], dtype=cupy.float64).reshape(-1)
+        if int(coupling.size) != block_rank * block_rank:
+            raise ValueError(
+                f"物种 {kappa} 耦合块长 {int(coupling.size)} != rank_κ² "
+                f"({block_rank * block_rank})"
+            )
+        per_atom = _box_channel_quadratic(
+            cupy, proj, grad, weights, coupling.reshape(block_rank, block_rank),
+            species_channels, begin, stop, int(atoms.size),
+        )
+        force[cupy.asarray(atoms.astype(np.int64, copy=False))] -= weight * per_atom
     return cupy.asnumpy(force)

@@ -54,6 +54,7 @@ class _ExpressionOnly(ExpressionOps):
 
     def __init__(self) -> None:
         self._expression = OperatorExpression()
+        self.backend = "threads"
         self.closed = False
         self.eigensolve_ready = False
         self.potential_ready = False
@@ -177,10 +178,15 @@ def test_contract_of_builtin_kinds_exposes_five_elements() -> None:
         assert isinstance(record["operands"], list) and record["operands"]
         assert record["physical_description"]
         assert record["format"]["dtype"]
-    # 三势项同组：同一 act 动作（G 空间先求和再单次 FFT 往返），不是各做一次往返。
+    # 势组同组：同一 act 动作（G 空间先求和再单次 FFT 往返），不是各做一次往返。
+    # wave-21/E4：范围分离 vloc 的长程 kind `vloc_lr` 也进势组（与其倒空间单次往返同语义）。
     acts = {contract_of(kind)["act"] for kind in POTENTIAL_KINDS}
     assert acts == {"potential_g_sum_then_single_fft_roundtrip"}
-    assert set(POTENTIAL_KINDS) == {"vloc", "vh", "vxc"}
+    assert set(POTENTIAL_KINDS) == {"vloc", "vh", "vxc", "vloc_lr"}
+    # 新 kind（E4+ADR-0062）：vloc_sr 独占 group local_box + canonical box_uniform；vloc_lr 势组。
+    assert contract_of("vloc_sr")["canonical"] == "box_uniform"
+    assert contract_of("vloc_sr")["group"] == "local_box"
+    assert contract_of("vloc_lr")["canonical"] == "reciprocal"
     # KB 的约定钉在契约里：1/Ω（volume 是操作数之一）。
     assert contract_of("kb")["act"] == "matrix_free_gemv_sandwich"
     assert "volume" in contract_of("kb")["operands"]

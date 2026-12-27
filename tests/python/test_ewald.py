@@ -183,6 +183,40 @@ def test_auto_alpha_raises_when_gmax_too_small():
         calc_ewald_energy(cell, positions, charges, 1e-6)
 
 
+def test_auto_alpha_boundary_step_is_evaluated_at_literal_minimum():
+    """浮点累减边界：仅 α=0.10 满足门限时返回字面值 0.10，而不是提前抛错。
+
+    ``Q = 1, G_max = 2.4``：``err(0.2) ≈ 1.05e-4 ≥ 1e-7``（前 28 档全拒绝），
+    ``err(0.1) ≈ 4.05e-8 < 1e-7``（边界档 α=0.10 合法）。
+    """
+    module = importlib.import_module("adm.scf.ewald")
+    err_at_0p2 = 2.0 * math.sqrt(2.0 * 0.2 / math.pi) * math.erfc(2.4 / (2.0 * math.sqrt(0.2)))
+    err_at_0p1 = 2.0 * math.sqrt(2.0 * 0.1 / math.pi) * math.erfc(2.4 / (2.0 * math.sqrt(0.1)))
+    assert err_at_0p2 >= 1e-7
+    assert err_at_0p1 < 1e-7
+    selected = module._select_alpha(1.0, 2.4)
+    assert selected == 0.10  # 恰为 _ALPHA_MIN 字面值，不是 0.0999…
+    assert selected == module._ALPHA_MIN
+
+
+def test_auto_alpha_boundary_still_raises_when_alpha_0p10_fails():
+    """边界档 α=0.10 也不满足门限时仍抛 ValueError（``Q = 1, G_max = 1.0``）。"""
+    module = importlib.import_module("adm.scf.ewald")
+    err_at_0p1 = 2.0 * math.sqrt(2.0 * 0.1 / math.pi) * math.erfc(1.0 / (2.0 * math.sqrt(0.1)))
+    assert err_at_0p1 >= 1e-7
+    with pytest.raises(ValueError, match="alpha"):
+        module._select_alpha(1.0, 1.0)
+
+
+def test_auto_alpha_existing_levels_bitwise_unchanged():
+    """边界修复不得改变现行可返回档位的浮点值（逐位钉死累减序列）。"""
+    module = importlib.import_module("adm.scf.ewald")
+    # 中间档（2.90 − 21 次 0.10 的累减值）
+    assert module._select_alpha(8.0, 8.0) == 0.7999999999999984
+    # 紧邻边界档的最后成功档（2.90 − 27 次 0.10 的累减值，< 原 0.10 下的边界拒绝）
+    assert module._select_alpha(2.0, 4.0) == 0.19999999999999848
+
+
 # --------------------------------------------------------------------------- 参数校验与集成
 
 
@@ -200,13 +234,13 @@ def test_argument_validation():
         calc_ewald_energy(cell, positions, [4.0, 4.0], 32.0, alpha=0.0)
 
 
-def test_run_scf_ewald_term_matches_direct_call():
-    """集成口径：``run_scf`` 用 ``cutoff_rho = 4·cutoff_wfc`` 与 ``Z_a = z_valence`` 调一次。"""
+def test_run_ewald_term_matches_direct_call():
+    """集成口径：``run`` 用 ``cutoff_rho = 4·cutoff_wfc`` 与 ``Z_a = z_valence`` 调一次。"""
     from adm.io import read_upf
-    from adm.scf import run_scf
+    from adm.scf import run
 
     # ADR-0028 包化后 ``calc_ewald_energy`` 在驱动子模块里解析（"用在哪打在哪"）。
-    driver = importlib.import_module("adm.scf.run_scf._driver")
+    driver = importlib.import_module("adm.scf.driver._driver")
     captured = []
 
     def spy(cell, atom_positions, charges, cutoff_rho_hartree, alpha=None):
@@ -229,7 +263,7 @@ def test_run_scf_ewald_term_matches_direct_call():
         "xc": "lda_pz",
         "pp_path": str(REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"),
     }
-    result = run_scf(data, max_iter=2, calc_ewald=spy)
+    result = run(data, max_iter=2, calc_ewald=spy)
     assert len(captured) == 1  # 只算一次（几何量，与密度无关）
     cell, atom_positions, charges, cutoff_rho = captured[0]
     assert cutoff_rho == pytest.approx(4.0 * 8.0)  # 模守恒：4× 波函数截断

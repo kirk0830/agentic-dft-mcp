@@ -5,7 +5,7 @@
 
 1. **枚举**——直接复用备料原语 :func:`adm.session._prep.generate_gbas_k`（它薄包装 numpy 参考
    实现的球/网格枚举 ``enumerate_planewaves`` / ``enumerate_planewaves_at_k``，ADR-0019 不复制
-   公式；ADR-0042 D2：setup 内部流程改调备料原语）。故 GPU 轨的球与 ``run_scf`` oracle
+   公式；ADR-0042 D2：setup 内部流程改调备料原语）。故 GPU 轨的球与 ``run`` oracle
    的球**逐位同一组**（同一份 ``integer_triples`` / ``sphere_index``），这就是数值门的布局前提。
 2. **映射对象**——交出与 threads/MPI 轨同形的 ``PlanewaveMap`` 等价物（``ngmax`` /
    ``g_index_glb`` / ``g_miller_index`` / ``g_index_fft`` / ``g_index_grid``），使

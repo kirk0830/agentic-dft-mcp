@@ -247,7 +247,9 @@ struct Workspace {
           stick_work(part.ns_local * layout.ngrid_z),
           send_buf(adm::fft_transpose_scratch_count(part, layout.ngrid_z)),
           recv_buf(adm::fft_transpose_scratch_count(part, layout.ngrid_z)),
-          plans(adm::FFT_PLAN_COUNT) {
+          // ADR-0079 D3：布局校验工作区 caller-owned、setup 定尺复用。
+          validate_taken(plane_size(layout), 0), validate_locals(part.ns_local, 0U),
+          validate_counts(part.nrank, 0U), plans(adm::FFT_PLAN_COUNT) {
         adm::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
                             part.ns_local, slab_work, stick_work, plans);
     }
@@ -263,8 +265,23 @@ struct Workspace {
     adm::Buffer<Complex> stick_work;
     adm::Buffer<Complex> send_buf;
     adm::Buffer<Complex> recv_buf;
+    std::vector<char> validate_taken;
+    std::vector<std::size_t> validate_locals;
+    std::vector<std::size_t> validate_counts;
     adm::Buffer<fftw_plan> plans;
 };
+
+// ADR-0079 D3：C++ 校验函数收 caller-owned 工作区；测试侧临时分配。
+bool partition_valid(const adm::FftGridRankPartition& part) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_partition_valid(part, ns_counted);
+}
+
+bool kernel_valid(const adm::FftGridRankPartition& part, const adm::PlanewaveParallelMapping& map,
+                  std::size_t ngrid_x, std::size_t ngrid_y, std::size_t ngrid_z) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_kernel_valid(part, map, ngrid_x, ngrid_y, ngrid_z, ns_counted);
+}
 
 //: 密度 fullmesh 布局 + T003 映射 + FFT plans 的 setup（按本 rank 构建并与 golden 对表）。
 struct Case {
@@ -296,8 +313,8 @@ bool prepare(const char* name, const adm::CommunicationDomain& cd, Case& setup) 
     setup.part = adm::build_fft_partition_balanced(
         setup.layout.stick_len, setup.layout.ngrid_z, golden.nrank,
         static_cast<std::size_t>(cd.rank()));
-    if (!adm::is_fft_partition_valid(setup.part) ||
-        setup.part.stick_owner != golden.owner || setup.part.nplane_per_rank != golden.nplane) {
+    if (!partition_valid(setup.part) || setup.part.stick_owner != golden.owner ||
+        setup.part.nplane_per_rank != golden.nplane) {
         return false;
     }
     const RankGolden& entry = golden.ranks[static_cast<std::size_t>(cd.rank())];
@@ -328,8 +345,8 @@ bool prepare(const char* name, const adm::CommunicationDomain& cd, Case& setup) 
         setup.map.g_index_fft = local_fft;
         setup.map.g_index_grid = local_grid;
     }
-    if (!adm::is_fft_kernel_valid(setup.part, setup.map, setup.layout.ngrid_x,
-                                  setup.layout.ngrid_y, setup.layout.ngrid_z)) {
+    if (!kernel_valid(setup.part, setup.map, setup.layout.ngrid_x, setup.layout.ngrid_y,
+                      setup.layout.ngrid_z)) {
         return false;
     }
     setup.work = std::make_unique<Workspace>(setup.layout, setup.part);
@@ -340,11 +357,12 @@ void call_assembler(const adm::CommunicationDomain& cd, Case& setup,
                     std::span<const Complex> vh_g, std::span<const double> vxc_grid,
                     std::span<const Complex> vloc_g, std::span<Complex> potential_grid,
                     std::span<Complex> vxc_complex, std::span<Complex> vxc_g) {
-    adm::calc_potential_grid(
-        cd, setup.part, setup.map, setup.layout.ngrid_x, setup.layout.ngrid_y,
-        setup.layout.ngrid_z, setup.layout.stick_columns, vh_g, vxc_grid, vloc_g, potential_grid,
-        vxc_complex, vxc_g, setup.work->slab_work, setup.work->stick_work, setup.work->send_buf,
-        setup.work->recv_buf, setup.work->plans);
+    adm::calc_potential_grid(cd, setup.part, setup.map, setup.layout.ngrid_x, setup.layout.ngrid_y,
+                             setup.layout.ngrid_z, setup.layout.stick_columns, vh_g, vxc_grid,
+                             vloc_g, potential_grid, vxc_complex, vxc_g, setup.work->slab_work,
+                             setup.work->stick_work, setup.work->send_buf, setup.work->recv_buf,
+                             setup.work->plans, setup.work->validate_taken,
+                             setup.work->validate_locals, setup.work->validate_counts);
 }
 
 //: 复数场相对判据：max|差| / max(1, max|期望|)；largest 回传绝对最大差（不粉饰成逐位）。
@@ -561,15 +579,15 @@ TEST(PotentialGridTest, PoisonScratchTail) {
     std::fill_n(guarded_complex.data(), guarded_complex.size(), POISON);
     std::fill_n(guarded_g.data(), guarded_g.size(), POISON);
     adm::calc_potential_grid(
-        cd, setup.part, setup.map, setup.layout.ngrid_x, setup.layout.ngrid_y,
-        setup.layout.ngrid_z, setup.layout.stick_columns,
-        std::span<const Complex>(entry.vh_g.data(), entry.vh_g.size()),
+        cd, setup.part, setup.map, setup.layout.ngrid_x, setup.layout.ngrid_y, setup.layout.ngrid_z,
+        setup.layout.stick_columns, std::span<const Complex>(entry.vh_g.data(), entry.vh_g.size()),
         std::span<const double>(entry.vxc_grid.data(), entry.vxc_grid.size()),
         std::span<const Complex>(entry.vloc_g.data(), entry.vloc_g.size()),
         std::span<Complex>(guarded_grid.data(), entry.npt_loc),
         std::span<Complex>(guarded_complex.data(), entry.npt_loc),
         std::span<Complex>(guarded_g.data(), entry.ng), setup.work->slab_work,
-        setup.work->stick_work, setup.work->send_buf, setup.work->recv_buf, setup.work->plans);
+        setup.work->stick_work, setup.work->send_buf, setup.work->recv_buf, setup.work->plans,
+        setup.work->validate_taken, setup.work->validate_locals, setup.work->validate_counts);
     EXPECT_EQ(guarded_grid.data()[entry.npt_loc], POISON) << "potential_grid 尾哨兵被越界写";
     EXPECT_EQ(guarded_complex.data()[entry.npt_loc], POISON) << "vxc_complex 尾哨兵被越界写";
     EXPECT_EQ(guarded_g.data()[entry.ng], POISON) << "vxc_g 尾哨兵被越界写";

@@ -29,8 +29,8 @@ pytest.importorskip("adm._core", reason="需要 C++ 扩展 adm._core（cmake --b
 
 from adm.io import read_upf  # noqa: E402
 from adm.scf.hamiltonian import hpsi_kb, hpsi_kb_blocks  # noqa: E402
-from adm.scf.run_scf._eigensolve import EigensolverStrategy  # noqa: E402
-from adm.scf.run_scf._energy import _calc_nonlocal_energy  # noqa: E402
+from adm.scf.driver._eigensolve import EigensolverStrategy  # noqa: E402
+from adm.scf.driver._energy import _calc_nonlocal_energy  # noqa: E402
 from adm.session import Session, fill_forces_staging, init_gplusk_ekin_kb  # noqa: E402
 from adm.session._expression_compose import compose_hpsi  # noqa: E402
 from adm.session._expression_custom import (  # noqa: E402
@@ -138,10 +138,9 @@ def test_blockwise_nonlocal_energy_matches_full_matrix(multi_session) -> None:
     nk = int(session.nk)
     rng = np.random.default_rng(20261216)
     for ik in range(nk):
-        wfc = session.wfc(ik)
-        wfc[:] = rng.standard_normal(wfc.shape) + 1j * rng.standard_normal(wfc.shape)
-        evals = session.evals(ik)
-        evals[:] = rng.random(evals.shape)
+        shape = np.asarray(session.wfc(ik)).shape
+        session.push_wfc(ik, rng.standard_normal(shape) + 1j * rng.standard_normal(shape))
+        session.push_evals(ik, rng.random(np.asarray(session.evals(ik)).shape))
     occupations = [np.full(6, 2.0) for _ in range(nk)]
     counts = [3 for _ in range(nk)]
     kweights = np.ones(nk, dtype=np.float64)

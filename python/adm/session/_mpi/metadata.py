@@ -123,6 +123,41 @@ class Metadata:
         """pwproj F 组就绪位（``prepare_pwproj`` 之后；25e-1a 新增的位，schema 不变）。"""
         return bool(self.ready_mask & ops.READY_PWPROJ)
 
+    @property
+    def boxes_ready(self) -> bool:
+        """小盒几何槽就绪位（``OP_PREPARE_BOXES`` 之后；wave-21/E3 新增的位，schema 不变）。"""
+        return bool(self.ready_mask & ops.READY_BOXES)
+
+    @property
+    def box_spherical_ready(self) -> bool:
+        """球格点求积表槽就绪位（``OP_PREPARE_BOX_SPHERICAL`` 之后；wave-21/E4 新位）。"""
+        return bool(self.ready_mask & ops.READY_BOX_SPHERICAL)
+
+    @property
+    def vloc_lr_ready(self) -> bool:
+        """长程局域势 G 表就绪位（``OP_PREPARE_VLOC_LR`` 之后；wave-22/B2b 新位，schema 不变）。"""
+        return bool(self.ready_mask & ops.READY_VLOC_LR)
+
+    @property
+    def psinkr_ready(self) -> bool:
+        """psinkr 惰性块就绪位（已 ensure 且标签未失效；wave-22/B2b 新位，schema 不变）。"""
+        return bool(self.ready_mask & ops.READY_PSINKR)
+
+    @property
+    def box_fft_ready(self) -> bool:
+        """盒局域 FFT plan 缓存就绪位（``OP_PREPARE_BOX_FFT`` 之后；wave-22/B3 新位）。"""
+        return bool(self.ready_mask & ops.READY_BOX_FFT)
+
+    @property
+    def box_spectral_ready(self) -> bool:
+        """盒局域 NUFFT 句柄就绪位（``OP_PREPARE_BOX_SPECTRAL`` 之后；wave-22/B3 新位）。"""
+        return bool(self.ready_mask & ops.READY_BOX_SPECTRAL)
+
+    @property
+    def box_rank_ready(self) -> bool:
+        """盒→rank 划分计划就绪位（``OP_PREPARE_BOX_RANK`` 之后；wave-22/B6a-1a 新位）。"""
+        return bool(self.ready_mask & ops.READY_BOX_RANK)
+
     def check_rank_count(self, n_ranks: int) -> None:
         """逐 rank 表项数须等于连接协商出的 rank 数（HELLO 已校验，这里防表/连接漂移）。"""
         if self.rank_nplane.size != int(n_ranks) or self.wave_ngmax.size != int(n_ranks):

@@ -1,7 +1,7 @@
 """解析应力的**多物种**驱动层：逐物种调分项核 + 累加（nspin=1 / LDA / NCPP）。
 
 本模块只做**驱动层的物种循环**，数值分项核一行不改、继续留在
-:mod:`adm.scf.stress_analytic`（与 ``run_scf/_setup.py`` 的 ``_vloc_from_species`` /
+:mod:`adm.scf.stress_analytic`（与 ``driver/_setup.py`` 的 ``_vloc_from_species`` /
 ``_kb_factorization_from_species`` 同一模式：kernel 零改，物种循环在驱动层，ADR-0033 决策3）。
 单独成模块的理由是文件体量门（ADR-0028 §1）：``stress_analytic.py`` 已接近 500 代码行。
 
@@ -17,7 +17,7 @@
   （贡献 0，不报错）——H 这类不含 ``PP_NLCC`` 的赝势与 Si 混用是正常工况。
 - ⑤ KB：``E_nl = (1/Ω)Σ_κ Σ_n f_nk·becp_κ†·C_κ·becp_κ``。每个物种只喂**自己**的原子位置
   子集与自己的 ``β/dij/mesh``（kernel 内部的原子编号因此是该物种的局部编号），
-  ``becp`` 的列序 = 该物种投影子列序，与 ``C_κ`` 一致；等效于 ``run_scf`` 的物种-major
+  ``becp`` 的列序 = 该物种投影子列序，与 ``C_κ`` 一致；等效于 ``run`` 的物种-major
   块对角 ``(P, C)``（``_setup.py:_kb_factorization_from_species``）。
 
 其余四项（动能 / Hartree / XC / Ewald）只依赖**总密度**或**逐原子电荷**，天然多物种安全，
@@ -123,7 +123,7 @@ def flat_species_tables(pseudopotential: Mapping[str, Any], *, use_nlcc: bool) -
 def species_structure_factors(g_cart, positions, species_index, nspecies: int) -> list:
     """逐物种结构因子 ``S_κ(G) = Σ_{a∈κ} e^{-iG·R_a}``（**单位权重**、``G = 0`` 处恰为 ``natom_κ``）。
 
-    与 ``run_scf/_setup.py:_species_structure_factors`` 同一构造（mask 加权重载，ADR-0033 决策3/
+    与 ``driver/_setup.py:_species_structure_factors`` 同一构造（mask 加权重载，ADR-0033 决策3/
     4）：单物种时 mask 全 1，``calc_structure_factor`` 的加权分支逐位等于无权分支（乘 1.0 精确）
     ⇒ ``nspecies == 1`` 退化无损。
     """

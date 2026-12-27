@@ -19,7 +19,9 @@ void calc_rho_from_wfc(const CommunicationDomain& cd, const FftGridRankPartition
                        Buffer<std::complex<double>>& slab_work,
                        Buffer<std::complex<double>>& stick_work,
                        Buffer<std::complex<double>>& send_buf,
-                       Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans) {
+                       Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans,
+                       std::span<char> taken_scratch, std::span<std::size_t> locals_scratch,
+                       std::span<std::size_t> count_scratch) {
     const std::size_t npt_plane = ngrid_x * ngrid_y;
     const std::size_t npt_loc = part.nplane_local * npt_plane;
     const std::size_t nband = occupation.size();
@@ -38,7 +40,8 @@ void calc_rho_from_wfc(const CommunicationDomain& cd, const FftGridRankPartition
         // 与工作缓冲同址， 末步自拷贝），随后原位读 |ψ_i|² 累积，故热路径不额外分配。
         fft_g_to_grid(cd, part, map, ngrid_x, ngrid_y, ngrid_z, stick_columns, band,
                       std::span<std::complex<double>>(slab_work.data(), slab_work.size()),
-                      slab_work, stick_work, send_buf, recv_buf, plans);
+                      slab_work, stick_work, send_buf, recv_buf, plans, taken_scratch,
+                      locals_scratch, count_scratch);
         // ψ_i = field/√volume ⇒ |ψ_i|² = |field|²/volume；ρ += occ_i·|field_i|²/volume。
         const double weight = occupation[ib] * inverse_volume;
         const std::complex<double>* psi = slab_work.data();

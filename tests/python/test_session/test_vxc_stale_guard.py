@@ -18,6 +18,7 @@ from si_fixtures import (
     SI_EXPANSION,
     SI_KWEIGHTS,
     SI_NBAND,
+    SI_OCCUPATION,
     SI_SPECIES_INDEX,
     make_session,
 )
@@ -27,6 +28,7 @@ def _session_with_potential():
     session = make_session()
     session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
     session.allocate_potential()
+    session.allocate_rho()
     return session
 
 
@@ -110,3 +112,79 @@ def test_calc_stress_without_spin_state_is_guarded() -> None:
     session.push_rho_grid(np.zeros(mesh_point_count(session)))
     with pytest.raises(RuntimeError, match="vxc 势已过期"):
         calc_stress(session, [], np.zeros(0), {}, [], ewald={})
+
+
+# ---- C4：rho_from_wfc / g_to_grid 覆盖写接入既有密度代际（失效注入）----------------
+def _spin_session_with_rho():
+    session = _session_with_potential()
+    _note_spin_mode(session, 2)
+    return session
+
+
+def _seed_wfc(session) -> None:
+    front = np.zeros_like(np.asarray(session.wfc(0)))
+    front[0, 0] = 1.0 + 0.0j
+    session.push_wfc(0, front)
+
+
+def test_rho_from_wfc_stales_vxc_for_spin_forces() -> None:
+    session = _spin_session_with_rho()
+    _seed_wfc(session)
+    assert not np.any(np.asarray(session.rho_grid()))
+    _record_vxc_meta(session, 2, 0)
+    generation = session._vxc_state["generation"]
+    session.rho_from_wfc(0, None, SI_OCCUPATION)
+    assert session._vxc_state["generation"] == generation + 1
+    assert np.any(np.asarray(session.rho_grid()))
+    with pytest.raises(RuntimeError, match="vxc 势已过期"):
+        _call_forces(session)
+
+
+def test_rho_from_wfc_stales_vxc_for_spin_calc_stress() -> None:
+    session = _spin_session_with_rho()
+    _seed_wfc(session)
+    _record_vxc_meta(session, 2, 0)
+    session.rho_from_wfc(0, None, SI_OCCUPATION)
+    with pytest.raises(RuntimeError, match="vxc 势已过期"):
+        calc_stress(session, [], np.zeros(0), {}, [], ewald={})
+
+
+def test_without_rho_from_wfc_vxc_guard_passes() -> None:
+    session = _spin_session_with_rho()
+    _record_vxc_meta(session, 2, 0)
+    session.push_vxc_grid(np.zeros(mesh_point_count(session)))
+    _guard_vxc(session, "forces")
+    with pytest.raises(RuntimeError) as excinfo:
+        calc_stress(session, [], np.zeros(0), {}, [], ewald={})
+    assert "allocate_stress" in str(excinfo.value)
+    assert "vxc" not in str(excinfo.value)
+
+
+def test_g_to_grid_stales_vxc_for_spin_forces() -> None:
+    session = _spin_session_with_rho()
+    _record_vxc_meta(session, 2, 0)
+    generation = session._vxc_state["generation"]
+    session.g_to_grid(None, None)
+    assert session._vxc_state["generation"] == generation + 1
+    with pytest.raises(RuntimeError, match="vxc 势已过期"):
+        _call_forces(session)
+
+
+@pytest.mark.parametrize(
+    "push_name",
+    ["push_rho_complex", "push_rho_grid", "push_rho_g"],
+)
+def test_push_rho_writes_keep_bumping_generation(push_name: str) -> None:
+    session = _spin_session_with_rho()
+    _record_vxc_meta(session, 2, 0)
+    npt = mesh_point_count(session)
+    values = (
+        np.zeros(npt, dtype=np.complex128)
+        if push_name != "push_rho_grid"
+        else np.zeros(npt, dtype=np.float64)
+    )
+    generation = session._vxc_state["generation"]
+    getattr(session, push_name)(values)
+    assert session._vxc_state["generation"] == generation + 1
+    with pytest.raises(RuntimeError, match="vxc 势已过期"):
+        _call_forces(session)

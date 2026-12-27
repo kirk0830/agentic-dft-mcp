@@ -1,10 +1,10 @@
-"""MCP server 装配：把 58 个 tool 注册到一个 :class:`fastmcp.FastMCP`（ADR-0042 D1/D2）。
+"""MCP server 装配：把 85 个 tool 注册到一个 :class:`fastmcp.FastMCP`（ADR-0042 D1/D2）。
 
 产品形态（F-ORCH / ADR-0021）：**agent 一轮一轮亲自编排**，server 只暴露原语。故本文件**没有**
 SCF 流程：它只做三件事——建 server、按族注册 tool（描述取目标原语 docstring，单一来源）、跑 stdio。
 
-工具面渐进式披露（ADR-0057）：54 个 tool 分 8 组，注册时打 ``tags={组名}``；建 server 后全局
-``disable`` 非 ``core`` 组，故默认只暴露 12 个 core tool + 导航 tool ``select_tool_group``。
+工具面渐进式披露（ADR-0057）：85 个 tool 分 8 组，注册时打 ``tags={组名}``；建 server 后全局
+``disable`` 非 ``core`` 组，故默认只暴露 14 个 core tool + 导航 tool ``select_tool_group``。
 agent 调 ``select_tool_group(groups=[...])`` 走 fastmcp per-session ``ctx.enable_components`` 解锁
 更多组（自动发 ``ToolListChangedNotification``）。
 
@@ -14,14 +14,15 @@ tool 分八族 + 两个折叠面（见 ``docs/design/mcp-metadata-schema.md`` §
 - 算符表达式：``edit_operator_expression``（会话状态；ADR-0046 D2，视图折叠进 ``session_status``）
 - admmod 持久化：``save_mod`` / ``load_mod`` / ``list_mods``（RSI persist/reload；ADR-0048 D5）
 - setup 备料（无会话）：``read_upf`` / ``make_mp_kmesh`` / ``generate_gbas_k`` /
-  ``estimate_nbands`` / ``calc_vnn`` / ``calc_symmetry_ops``
+  ``estimate_nbands`` / ``calc_vnn`` / ``calc_symmetry_ops`` / ``calc_ir_kpoints``
 - 热点核：``eigensolve`` … ``calc_stress``
-- 非热点数值：``calc_occupation`` … ``set_positions_charges`` / ``symmetrize_rho_g``
+- 非热点数值：``calc_occupation`` … ``set_positions_charges`` / ``symmetrize_rho_g`` / ``symmetrize_forces``
+  / ``calc_density_residual_energy`` / ``get_davidson_conv_thr``（自适应本征阈值调度，ADR-0083 D8/D9）
 - 数据平面：``inspect_field`` / ``push_field``
 - 性能理智：``performance_report``（只读计量报告；ADR-0046 D5，wave-9/20d）
-- skill / 验证：``run_scf_to_convergence`` / ``validate_forces_fd`` / ``validate_stress_fd``
+- skill / 验证：``run_to_convergence`` / ``validate_forces_fd`` / ``validate_stress_fd``
 
-**不注册**：``run_scf``（冻结 oracle 非产品入口）、``fill_forces_staging``（等价两步已暴露）、
+**不注册**：``run``（冻结 oracle 非产品入口）、``fill_forces_staging``（等价两步已暴露）、
 30 视图 / 20 push / 21 标量的逐个 tool（已折叠进 ``inspect_field`` / ``push_field`` /
 ``session_status``）。
 
@@ -84,22 +85,22 @@ from adm.session import (
     set_positions_charges,
     solve_warm,
 )
-from adm.scf.symmetry import calc_symmetry_ops
 from adm.validation import validate_forces_fd as force_harness
 from adm.validation import validate_stress_fd as stress_harness
 
 from . import (
     _data,
     _resources,
-    _tools_data,
+    _tools_box, _tools_box_setup, _tools_data,
     _tools_expression,
-    _tools_feedback,
+    _tools_feedback, _tools_generic_ops, _tools_grid, _tools_point_stencil,
     _tools_kernel,
     _tools_mod,
     _tools_navigation,
     _tools_numeric,
     _tools_performance,
-    _tools_prep,
+    _tools_prep, _tools_profiling,
+    _tools_schedule,
     _tools_sequence,
     _tools_session,
     _tools_skill,
@@ -157,46 +158,8 @@ def _register_session_state(mcp: Any) -> None:
 
 SERVER_NAME = "adm-scf"
 
-SERVER_INSTRUCTIONS = (
-    "周期性 DFT（LDA-PZ / NCPP）SCF 原语服务器：**你是编排者**，一轮一轮自己调原语（agent 即引擎），"
-    "每条都是独立 tool，禁跳步。\n"
-    "\n"
-    "先解锁再干活（渐进式披露）：默认只见 core 组（会话管理与 allocate_*）+ 导航 tool "
-    "select_tool_group。\n"
-    "select_tool_group(groups=[\"prep\"]) 解锁备料 tool；组名映射：prep=备料，kernel=热点核，"
-    "scf=非热点数值，data=数据平面（inspect_field/push_field），validation=验证/性能，"
-    "expression=算符表达式，mod=admmod。\n"
-    "典型解锁顺序：prep → kernel+scf → data → validation（解锁自动触发 tool 列表变更通知）。\n"
-    "\n"
-    "SCF 循环模型（自洽 = 定点迭代，不是线性流水线）：密度 ρ → 势（calc_vh_vloc_vxc → "
-    "potential_grid）→ 逐 k 本征求解（solve_warm/eigensolve）→ 占据（calc_occupation）→ "
-    "新密度（accumulate_rho）→ 判据 drho 与 |ΔF| 双过（calc_drho + check_rho_e_conv）→ "
-    "mix_rho 回到势；收敛后 forces / calc_stress。\n"
-    "密度振荡：调 mix_rho 的 alpha 或 restart=True；占据异常：查 nbands / sigma / kweights。\n"
-    "\n"
-    "会话外备料（无 session_id）：read_upf/make_mp_kmesh/generate_gbas_k/estimate_nbands/"
-    "calc_vnn/calc_symmetry_ops → init_session → setup → allocate_* → init_gplusk_ekin_kb / "
-    "init_kbproj_vloc_core_tables / set_positions_charges / init_rho_from_atomic / "
-    "init_wfc（每 k）；⟨G|f⟩ 投影另走 init_pwproj_tables → pwproj(ik)（只回句柄+列块元数据，"
-    "不回传 P 本体）。\n"
-    "\n"
-    "单位：长度 Bohr、能量 Hartree、k 与 G Bohr⁻¹、力 Hartree/Bohr、应力 Hartree/Bohr³。\n"
-    "大数组只回句柄 ``buf://session/<id>/<field>``（驻留场）或 ``buf://prep/<kind><n>``："
-    "把句柄字符串当参数传回即可，别把几万个数搬进 JSON；元素数 ≤4096 内联在 metadata 的 ``data`` 里。\n"
-    "要拿大场到自己的 numpy：``inspect_field(transport=\"shm\"|\"socket\")`` 回传输描述符，"
-    "写回用 ``push_field`` 对应载荷；都不可用时回 ``error.code``，不静默降级。\n"
-    "每条返回值都是自描述 metadata：``physical_description`` / ``format`` / ``units`` / "
-    "``context`` / ``diagnostics`` / ``affordances``（下一步该调谁）/ ``handles`` / "
-    "``error``（失败时 ``code`` 机器可读）。\n"
-    "失败不是异常而是同构 metadata：**报错先读 ``affordances``** 再改参数或补前置；"
-    "**重 setup 后所有旧句柄与视图作废，须重取**。\n"
-    "\n"
-    "admmod（RSI 持久化环）：算符表达式 + 结构表可存成个人 mod 包（``save_mod`` → "
-    "``~/.adm/mods/<name>/``，manifest.json + tables/*.npy + code/*.py），跨会话新进程里 "
-    "``load_mod`` 重建表达式与表、把 code 引用回给你自己重挂（``list_mods`` 枚举）。"
-    "mod 里写什么算符、怎么组织粒度是**你的创作自由**；机制只保证容器可存载 + 契约校验 + "
-    "三轨同形，server 永不执行 mod 代码。"
-)
+from ._range_sep_guide import BASE_SERVER_INSTRUCTIONS, RANGE_SEP_INSTRUCTIONS  # noqa: E402
+SERVER_INSTRUCTIONS = BASE_SERVER_INSTRUCTIONS + "\n\n" + RANGE_SEP_INSTRUCTIONS
 
 #: 工具名 → (实现函数, 描述来源对象, 可供性, 组名)。
 #: 描述**只**来自 ``inspect.getdoc(来源对象)`` + 可供性理由（ADR-0042 D5：禁另写一份）。
@@ -312,12 +275,6 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
         "prep",
     ),
     "calc_vnn": (_tools_prep.calc_vnn, calc_vnn, ("calc_energy",), "prep"),
-    "calc_symmetry_ops": (
-        _tools_symmetry.calc_symmetry_ops,
-        calc_symmetry_ops,
-        ("symmetrize_rho_g",),
-        "prep",
-    ),
     # ---- 热点核（kernel 组） ----
     "eigensolve": (
         _tools_kernel.eigensolve,
@@ -370,7 +327,7 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
     "forces": (
         _tools_kernel.forces,
         Session.forces,
-        ("calc_stress", "validate_forces_fd"),
+        ("symmetrize_forces", "calc_stress", "validate_forces_fd"),
         "kernel",
     ),
     "calc_stress": (
@@ -453,7 +410,7 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
     "symmetrize_rho_g": (
         _tools_symmetry.symmetrize_rho_g,
         _tools_symmetry.symmetrize_channels,
-        ("push_field", "calc_vh_vloc_vxc", "inspect_field"),
+        ("calc_symmetry_ops", "push_field", "calc_vh_vloc_vxc", "inspect_field"),
         "scf",
     ),
     # ---- 数据平面（data 组） ----
@@ -477,8 +434,8 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
         "validation",
     ),
     # ---- skill / 验证（validation 组） ----
-    "run_scf_to_convergence": (
-        _tools_skill.run_scf_to_convergence,
+    "run_to_convergence": (
+        _tools_skill.run_to_convergence,
         reference_scf,
         ("calc_stress", "validate_forces_fd"),
         "validation",
@@ -499,28 +456,31 @@ _SPEC: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
     "submit_feedback": (
         _tools_feedback.submit_feedback,
         _tools_feedback.submit_feedback,
-        (),
+        ("select_tool_group", "list_tools_paged"),
         "",
     ),
     # ---- 阶段解锁 / 分页导航（无组，始终可见；Wave C / C2, C4） ----
     "select_stage": (
         _tools_navigation.select_stage,
         _tools_navigation.select_stage,
-        (),
+        ("list_tools_paged", "session_status"),
         "",
     ),
     "list_tools_paged": (
         _tools_navigation.list_tools_paged,
         _tools_navigation.list_tools_paged,
-        (),
+        ("select_tool_group", "session_status"),
         "",
     ),
 }
 
+#: 通用网格/盒原语、性能时间维观测与对称性备料的登记行由工具模块自持（server.py 代码行数硬门）。
+_SPEC.update({**_tools_session.SPEC, **_tools_grid.SPEC, **_tools_box.SPEC, **_tools_profiling.SPEC, **_tools_symmetry.SPEC, **_tools_schedule.SPEC, **_tools_box_setup.SPEC, **_tools_generic_ops.SPEC, **_tools_point_stencil.SPEC})
+
 #: tool 面清单（顺序即注册顺序；测试与文档都用它当"清单一致"的判据）。
 TOOL_NAMES: tuple[str, ...] = tuple(_SPEC)
 
-#: tool 数（58 = 55 个分 8 组的原语 tool + submit_feedback + select_stage + list_tools_paged，
+#: tool 数（85 = 82 个分 8 组的原语 tool + submit_feedback + select_stage + list_tools_paged，
 #: 后三枚无组、始终可见）。导航 tool ``select_tool_group`` 不在 _SPEC。
 TOOL_COUNT = len(TOOL_NAMES)
 
@@ -537,7 +497,7 @@ _HIDDEN_GROUPS: frozenset[str] = frozenset(set(_visibility.GROUPS) - {"core"})
 
 
 def register(mcp: Any) -> None:
-    """把 58 个 tool + 始终可见的导航 tool 挂到 ``mcp``（:class:`fastmcp.FastMCP`）。"""
+    """把 85 个 tool + 始终可见的导航 tool 挂到 ``mcp``（:class:`fastmcp.FastMCP`）。"""
     from fastmcp import Context
     from fastmcp.tools import Tool
 
@@ -557,7 +517,9 @@ def register(mcp: Any) -> None:
         Tool.from_function(
             _tools_navigation.select_tool_group,
             name="select_tool_group",
-            description=describe_tool(_tools_navigation.select_tool_group),
+            description=describe_tool(
+                _tools_navigation.select_tool_group, ("select_stage", "list_tools_paged")
+            ),
         )
     )
     _resources.register_resources(mcp)
@@ -565,7 +527,7 @@ def register(mcp: Any) -> None:
 
 def build_server(
     name: str = SERVER_NAME,
-    version: str = "0.1.0",
+    version: str = "0.1.3",
     *,
     search: bool | None = None,
     session_state: bool | None = None,

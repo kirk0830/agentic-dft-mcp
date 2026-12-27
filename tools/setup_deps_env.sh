@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 建立 adm 的 C++ 专用依赖 env `adm-deps`（ADR-0051 hybrid 依赖获取：conda-forge TUNA
-# 预编译 + libxc 5.2.3 源码纯 C 构建 + LAPACK 由 OpenBLAS 提供）。
+# 预编译 + libxc 7.2.1 源码纯 C 构建 + LAPACK 由 OpenBLAS 提供）。
 #
 # 幂等：conda 闭包按 tools/conda-lock.yml 的 sha256 记号跳过；libxc 按源码 SHA256+构建标记
 # 跳过。只在用户空间完成（无 root），channel 默认锁国内镜像（ADR-0006）。
@@ -13,14 +13,14 @@
 #   ADM_CONDA_CHANNEL      conda-forge 镜像根 URL；默认 TUNA。锁文件里记录的 channel 与之不同时，
 #                          把锁内 package URL 的前缀整体改写为该 channel（sha256 仍在锁里 ⇒ 换镜像
 #                          不改包内容），供 runner 换用可达镜像。本机不改默认（ADR-0006）。
-#   ADM_LIBXC_MIRROR_BASE  libxc 源码 tarball 的目录（默认 TUNA ubuntu pool；SHA256 在
+#   ADM_LIBXC_URL          libxc 源码 tarball 的 URL（默认 gitlab 7.2.1 archive；SHA256 在
 #                          tools/deps-lock.json 里钉死）。
 #   ADM_ALLOW_ANY_MIRROR=1 豁免「只准国内镜像」核对（ADR-0049 D6 的 runner 口径）；**只**允许
 #                          runner 在 TUNA 不可达时使用，本机不设。
 #
 # 产物（env 前缀 = ${MAMBA_ROOT_PREFIX:-$HOME/data/micromamba}/envs/adm-deps）：
 #   <env>/{include,lib,lib/pkgconfig}  —— conda-forge: FFTW/OpenBLAS(+LAPACK)/OpenMPI/
-#                                          Eigen3/GTest/msgpack-cxx；源码构建: libxc 5.2.3
+#                                          Eigen3/GTest/msgpack-cxx；源码构建: libxc 7.2.1
 #   ~/soft/modulefiles/adm/0.1.0.lua   —— `module load adm` 激活该前缀（ADR-0049 D2 闸门）
 set -euo pipefail
 
@@ -34,14 +34,18 @@ lockfile=${repo_root}/tools/conda-lock.yml
 env_file=${repo_root}/tools/deps-environment.yml
 lock_json=${repo_root}/tools/deps-lock.json
 mirror_regex='mirrors\.(tuna\.tsinghua\.edu\.cn|ustc\.edu\.cn|aliyun\.com)|mirrors\.cloud\.tencent\.com'
+# libxc 源放行集 = 国内镜像 ＋ 用户一次性授权的 gitlab 国际源（ADR-0082 D8；7.x tarball 无国内镜像）。
+libxc_source_regex="${mirror_regex}"'|^https://gitlab\.com/libxc/libxc/-/archive/'
 
 # libxc 源码构建参数（与 tools/deps-lock.json 的 pins.libxc.source 同步；本文件负责取用，
 # 版本断言在 configure 期由 cmake/Findlibxc.cmake 读 .pc 执行，ADR-0049 D3）。
-libxc_version=5.2.3
-libxc_sha256=38b60ed552b46367175b370e1ad5409fcf45c49b71ed13706a65b485f06a5417
-libxc_mirror_base=${ADM_LIBXC_MIRROR_BASE:-https://mirrors.tuna.tsinghua.edu.cn/ubuntu/pool/universe/libx/libxc}
-libxc_mirror_base=${libxc_mirror_base%/}
-libxc_url=${libxc_mirror_base}/libxc_${libxc_version}.orig.tar.gz
+# 7.x 源码 tarball 无国内镜像（GB-A2/GB-P1 证）——用户 2026-12-24 一次性授权 gitlab 国际源
+# （ADR-0082 D8 实施裁决）；国内镜像硬约束仍约束 conda channel。
+libxc_version=7.2.1
+libxc_soname=libxc.so.15
+libxc_sha256=f863ac11bdaa71146266129cd6e133b92b4a675ccba57661dd7f66073997b402
+libxc_tarball=libxc-${libxc_version}.tar.gz
+libxc_url=${ADM_LIBXC_URL:-https://gitlab.com/libxc/libxc/-/archive/${libxc_version}/${libxc_tarball}}
 
 # 工具前缀只提供构建工具（cmake/ninja），不是依赖来源；依赖只从上面的 conda env / libxc 源码来。
 # build_tool_prefix 是独立构建工具前缀（cmake/ninja/clang 等），与运行时 conda env adm-deps 分离。
@@ -58,8 +62,8 @@ else
         echo "channel 不是国内镜像：${channel_url}" >&2
         exit 1
     fi
-    if ! printf '%s' "${libxc_url}" | grep -Eq "${mirror_regex}"; then
-        echo "libxc 源不是国内镜像：${libxc_url}" >&2
+    if ! printf '%s' "${libxc_url}" | grep -Eq "${libxc_source_regex}"; then
+        echo "libxc 源不是国内镜像也不是授权 gitlab 源：${libxc_url}" >&2
         exit 1
     fi
 fi
@@ -170,20 +174,21 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 2) libxc 5.2.3 源码纯 C 构建（ADR-0051 A1.1；不取 conda python 绑定、不跳 6.x）
+# 2) libxc 7.2.1 源码纯 C + AOT host 构建（ADR-0051 A1.1 / ADR-0082 D8）
+#    只建 CPU 变体（ENABLE_CUDA=OFF）给 host/C++ 消费；device CUDA 构建是 N3b 的另一次构建。
 # ---------------------------------------------------------------------------
 libxc_marker=${env_root}/conda-meta/adm-deps-libxc.sha256
-libxc_marker_content="libxc-${libxc_version}|${libxc_sha256}|cmake-Release-shared-noxhost"
-if [ -f "${env_root}/lib/libxc.so.9" ] && [ -f "${libxc_marker}" ] &&
+libxc_marker_content="libxc-${libxc_version}|${libxc_sha256}|cmake-Release-shared-nocuda"
+if [ -f "${env_root}/lib/${libxc_soname}" ] && [ -f "${libxc_marker}" ] &&
     [ "$(cat "${libxc_marker}")" = "${libxc_marker_content}" ]; then
     echo "--- libxc ${libxc_version} 已按源码构建并安装（$(cat "${libxc_marker}")），跳过"
 else
     download_dir=${HOME}/scratch/download-libxc-${libxc_version}
     build_dir=${HOME}/scratch/build-libxc-${libxc_version}
-    tarball=${download_dir}/libxc_${libxc_version}.orig.tar.gz
+    tarball=${download_dir}/${libxc_tarball}
     mkdir -p "${download_dir}"
     if [ ! -f "${tarball}" ]; then
-        echo "--- 下载 libxc ${libxc_version}（TUNA ubuntu pool）"
+        echo "--- 下载 libxc ${libxc_version}（${libxc_url}）"
         curl -fL --retry 3 --connect-timeout 30 \
             --output "${tarball}.part" "${libxc_url}"
         mv "${tarball}.part" "${tarball}"
@@ -193,38 +198,37 @@ else
 
     rm -rf "${build_dir}"
     mkdir -p "${build_dir}"
+    # gitlab archive 顶层目录名 = 仓库名-版本（libxc-7.2.1），strip 一层即可。
     tar -xzf "${tarball}" -C "${build_dir}" --strip-components=1
 
     echo "--- 构建 libxc ${libxc_version}（纯 C，安装进 ${env_root}）"
-    # ENABLE_XHOST=OFF：与发行版构建的通用指令集一致，避免 -march=native 引入逐位漂移。
-    # 禁用 Python/Fortran 绑定：本仓库只需要 C 库 + C 头（ADR-0051 A1.1）。
-    # cmake 4.x 已移除 CMake<3.5 兼容，而 libxc 5.2.3 的 CMakeLists 声明 cmake_minimum_required
-    # 低于 3.5：主版本 ≥4 时用 CMAKE_POLICY_VERSION_MINIMUM 放宽策略下限（cmake 3.x 不认该变量，
-    # 传了会有 unused-variable 警告，故按主版本条件追加）。
-    cmake_policy_flags=()
-    cmake_major=$(cmake --version | sed -nE '1s/^[^0-9]*([0-9]+).*/\1/p')
-    case "${cmake_major}" in
-        '' | *[!0-9]*) cmake_major=0 ;;
-    esac
-    if [ "${cmake_major}" -ge 4 ]; then
-        cmake_policy_flags+=(-DCMAKE_POLICY_VERSION_MINIMUM=3.5)
-    fi
+    # 禁用 Python/Fortran 绑定与示例/测试：本仓库只需要 C 库 + C 头（ADR-0051 A1.1）。
+    # ENABLE_CUDA=OFF：本卡只做 host/C++ 用的 cpu 构建；device CUDA 变体属 N3b。
+    # 7.x 已移除 ENABLE_XHOST，cmake_minimum_required 已抬到 3.21（GB-P1 Q3.1）⇒ 无需策略下限补丁。
     cmake -S "${build_dir}" -B "${build_dir}/build" \
-        "${cmake_policy_flags[@]}" \
         -DCMAKE_BUILD_TYPE=Release \
         -DBUILD_SHARED_LIBS=ON \
         -DBUILD_TESTING=OFF \
+        -DBUILD_EXAMPLES=OFF \
+        -DENABLE_CUDA=OFF \
         -DENABLE_FORTRAN=OFF \
         -DENABLE_PYTHON=OFF \
-        -DENABLE_XHOST=OFF \
         -DCMAKE_INSTALL_PREFIX="${env_root}" \
         -DCMAKE_INSTALL_LIBDIR=lib \
         -DCMAKE_INSTALL_INCLUDEDIR=include
     cmake --build "${build_dir}/build" -j "$(getconf _NPROCESSORS_ONLN)"
     cmake --install "${build_dir}/build"
 
-    [ -f "${env_root}/lib/libxc.so.9" ] || {
-        echo "libxc 安装后缺 libxc.so.9：${env_root}/lib" >&2
+    # 原子切换（机制 G：升级非新旧共存）：前缀里只留本版本 soname，旧 libxc.so.<N> 删净——
+    # python/adm/scf/libxc.py 的搜索序按 soname 命中，留旧库会被先命中。
+    for stale in "${env_root}"/lib/libxc.so.*; do
+        [ -e "${stale}" ] || continue
+        [ "$(basename "${stale}")" = "${libxc_soname}" ] && continue
+        echo "--- 删除旧 libxc 产物：${stale}"
+        rm -f "${stale}"
+    done
+    [ -f "${env_root}/lib/${libxc_soname}" ] || {
+        echo "libxc 安装后缺 ${libxc_soname}：${env_root}/lib" >&2
         exit 1
     }
     [ -f "${env_root}/lib/pkgconfig/libxc.pc" ] || {
@@ -260,7 +264,7 @@ for key, pin in lock["pins"].items():
 PY
 echo "--- 实际命中 ---"
 echo "libxc:      $(cat "${env_root}/lib/pkgconfig/libxc.pc" | grep '^Version:' | tr -d '\r')"
-for lib in libfftw3.so.3 libopenblas.so.0 libmpi.so.40 libxc.so.9; do
+for lib in libfftw3.so.3 libopenblas.so.0 libmpi.so.40 "${libxc_soname}"; do
     printf '%-13s %s\n' "${lib}:" "$(readlink -f "${env_root}/lib/${lib}" 2>/dev/null || echo 缺失)"
 done
 python3 - "${env_root}" <<'PY'
@@ -279,11 +283,15 @@ if hpp.is_file():
 PY
 
 # 锁文件 pin 与源码构建参数必须同源（防两处手改漂移）。
-python3 - "${lock_json}" "${libxc_sha256}" "${libxc_version}" <<'PY'
+python3 - "${lock_json}" "${libxc_sha256}" "${libxc_version}" "${libxc_url}" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as fh:
     src = json.load(fh)["pins"]["libxc"]["source"]
-if src["sha256"] != sys.argv[2] or src["filename"] != "libxc_%s.orig.tar.gz" % sys.argv[3]:
+if (
+    src["sha256"] != sys.argv[2]
+    or src["filename"] != "libxc-%s.tar.gz" % sys.argv[3]
+    or src["url"] != sys.argv[4]
+):
     sys.exit("tools/deps-lock.json 与 tools/setup_deps_env.sh 的 libxc 源不一致，禁继续（ADR-0051 D2 单一权威）")
 print("--- 锁文件与安装器 libxc 源一致")
 PY

@@ -220,6 +220,19 @@ def test_kb_block_lifecycle_follows_25f4a() -> None:
         assert not np.any(np.asarray(session.kb_c_block(0))), "allocate_kb 重入须清零重划"
 
 
+def test_kb_allocate_rejects_species_rank_mismatch() -> None:
+    """MS-C1（三轨一致）：GPU ``allocate_kb`` 在 forces 已备料且物种偏移总秩 != rank 时显式
+    ValueError（失败提前且不动状态），镜像 C++ ``prepare_kb`` / MPI server 拒绝时机。"""
+    with gpu_session() as session:
+        _allocate_all(session)  # 单物种 Si natom=2 ⇒ 物种偏移总秩 rank 8
+        rank_before = int(session.kb_rank)
+        block_before = np.array(session.kb_c_block(0), copy=True)
+        with pytest.raises(ValueError, match="不一致"):
+            session.allocate_kb(SI_ANGULAR, 1)  # rank 4 != 8
+        assert int(session.kb_rank) == rank_before
+        np.testing.assert_array_equal(np.asarray(session.kb_c_block(0)), block_before)
+
+
 def test_gpu_stress_skips_e_coupling_and_consumes_f_group() -> None:
     """GPU 应力核读 F 组小表 + 驻留耦合块（D/E 槽已删；耦合块清零 ⇒ 结果必变）。"""
     with gpu_session() as session:

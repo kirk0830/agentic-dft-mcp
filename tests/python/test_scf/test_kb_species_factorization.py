@@ -10,7 +10,7 @@
 - ``_setup_kb_data``：``MATRIX_FREE`` 逐 k 走上面的 helper；``DENSE`` 逐物种叠加
   （``_kb_operator_from_species``，MS-07，本文件只作边界对照，详见 ``test_kb_species_operator``）。
 
-全链路 ``nspecies == 1`` 逐位硬门在 :mod:`test_pp_species_bag`（``run_scf`` vs ``git show HEAD``）；
+全链路 ``nspecies == 1`` 逐位硬门在 :mod:`test_pp_species_bag`（``run`` vs ``git show HEAD``）；
 多物种流被流级守卫挡住（ADR-0033，MS-06/07 全就绪后移除），故本文件一律在 helper 级测多物种。
 
 运行（abk-py 环境）：
@@ -36,8 +36,8 @@ from adm.scf import (  # noqa: E402
     prepare_input,
 )
 from adm.scf.planewave import enumerate_planewaves  # noqa: E402
-from adm.scf.run_scf._eigensolve import EigensolverStrategy  # noqa: E402
-from adm.scf.run_scf._setup import (  # noqa: E402
+from adm.scf.driver._eigensolve import EigensolverStrategy  # noqa: E402
+from adm.scf.driver._setup import (  # noqa: E402
     _kb_factorization_from_species,
     _setup_k_bases,
     _setup_kb_data,

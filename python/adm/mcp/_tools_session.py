@@ -1,4 +1,4 @@
-"""MCP tool 族：session 管理与分配（12 个）。
+"""MCP tool 族：session 管理与分配（13 个）。
 
 **薄包装纪律**（ADR-0042 D2）：每个函数体只做三件事——解析入参（数组/句柄）、调
 :class:`adm.session.Session` 的既有方法、把结果包成自描述 metadata（大数组只回句柄）。
@@ -20,7 +20,7 @@ from ._data import ready_mask_of, session_status as status_of
 from ._metadata import hint_entries
 from ._performance import meter_for
 from ._prep_cache import clear_prep_cache
-from ._registry import default_registry, list_sessions as registry_sessions
+from ._registry import default_registry, list_sessions as registry_sessions, make_handle
 from ._values import resolve_array
 from ._wiring import backend_of, global_meta, retarget, tool_meta, wired
 
@@ -37,6 +37,7 @@ __all__ = [
     "allocate_potential",
     "allocate_forces",
     "allocate_stress",
+    "allocate_boxes",
 ]
 
 def _checkpoint(
@@ -47,9 +48,13 @@ def _checkpoint(
     quantity: str,
     values: dict | None = None,
     actions: tuple[str, ...] = (),
+    diagnostics: dict | None = None,
 ) -> dict:
     """生命周期/分配后的回执：**当前可取句柄表** + 就绪位 + 少量标量（不复制场数据）。"""
     session = default_registry().get(session_id)
+    block = {"ready_mask": ready_mask_of(session)}
+    if diagnostics:
+        block.update(diagnostics)
     record = tool_meta(
         tool,
         target,
@@ -58,7 +63,7 @@ def _checkpoint(
         quantity=quantity,
         values=values,
         actions=actions,
-        diagnostics={"ready_mask": ready_mask_of(session)},
+        diagnostics=block,
     )
     record["affordances"] = hint_entries(actions)
     return record
@@ -204,7 +209,15 @@ def allocate_eigensolve(session_id: str, nband: int, expansion_factor: int) -> d
 
 @wired
 def allocate_kb(session_id: str, angular_momenta: Any = None, natom: int = 1) -> dict:
-    """见 ``adm.session.Session.allocate_kb``。"""
+    """分配 KB 组（纯内存，无数值）：``kb_rank = natom · Σ_l channel_l·(2l+1)``。
+
+    多物种生产口径：``angular_momenta`` 传**逐原子所属物种的通道 l 表平铺**（按原子升序）且
+    ``natom=1``（缺省即 1），秩 = ``Σ_a Σ_l channel_projectors_l(a)·(2l+1)`` =
+    ``Σ_κ natom_κ·Σ_l(2l+1)_κ``；单物种传 ``natom>1`` 是 nspecies==1 退化（逐位同秩）。
+    若 ``allocate_forces`` 已备料，本次秩须等于物种列偏移总秩，否则抛 ``ValueError``
+    （失败提前在 ``allocate_kb``，不静默退化为单块）。语义见
+    ``adm.session.Session.allocate_kb``。
+    """
     session = default_registry().get(session_id)
     values = np.asarray(resolve_array(angular_momenta, session_id), dtype=np.int32).reshape(-1)
     session.allocate_kb(values, int(natom))
@@ -282,7 +295,11 @@ def allocate_forces(
 
 @wired
 def allocate_stress(session_id: str, alpha: float = 0.0) -> dict:
-    """见 ``adm.session.Session.allocate_stress``。"""
+    """见 ``adm.session.Session.allocate_stress``。
+
+    ``alpha`` 须与 ``calc_vnn`` 的 ``diagnostics.alpha`` 同一值（``kernel_auto`` 时 calc_vnn 已回显
+    解析实值）；缺省 ``0.0`` 三轨均报错（不隐式默认，须显式传）。
+    """
     session = default_registry().get(session_id)
     session.allocate_stress(float(alpha))
     return _checkpoint(
@@ -293,3 +310,71 @@ def allocate_stress(session_id: str, alpha: float = 0.0) -> dict:
         values={"alpha": float(session.stress_alpha), "ready": bool(session.stress_ready)},
         actions=("calc_stress",),
     )
+
+
+@wired
+def allocate_boxes(
+    session_id: str,
+    rc_by_species: Any = None,
+    eta: float = 15.0,
+    spherical_radial_order: int | None = None,
+    spherical_angular_order: int | None = None,
+    box_refine_by_species: Any = None,
+    box_margin: float | None = None,
+    fractional_geometry: dict | None = None,
+) -> dict:
+    """见 ``adm.session.Session.allocate_boxes``（可选球格点阶数 + 盒自有格点声明；``fractional_geometry`` 为纯 JSON 数值 dict，缺省 ``None`` 逐字保持原构建）。"""
+    session = default_registry().get(session_id)
+    radii = np.asarray(resolve_array(rc_by_species, session_id), dtype=np.float64).reshape(-1)
+    refine = (
+        None
+        if box_refine_by_species is None
+        else np.asarray(resolve_array(box_refine_by_species, session_id)).reshape(-1)
+    )
+    session.allocate_boxes(
+        radii,
+        float(eta),
+        spherical_radial_order,
+        spherical_angular_order,
+        refine,
+        None if box_margin is None else float(box_margin),
+        fractional_geometry,
+    )
+    descriptor = dict(session.boxes_descriptor())
+    handles = {
+        key: make_handle(session_id, field)
+        for key, field in descriptor["fields"].items()
+    }
+    spherical = descriptor.get("spherical_grid")
+    if isinstance(spherical, dict):
+        handles.update(
+            {
+                f"spherical_{key}": make_handle(session_id, field)
+                for key, field in spherical["fields"].items()
+            }
+        )
+    descriptor["handles"] = handles
+    return _checkpoint(
+        "allocate_boxes",
+        Session.allocate_boxes,
+        session_id,
+        quantity="box_geometry",
+        values=descriptor,
+        actions=("inspect_field", "push_field", "edit_operator_expression"),
+        diagnostics={
+            "box_refine_precision_knob": True,
+            "box_refine_note": str(descriptor["box_refine_precision_note"]),
+        },
+    )
+
+
+#: ``server._SPEC`` 的登记（与 server.py 的表同形：tool 名 → (实现, 描述来源, 可供性, 组名)）。
+#: 独立成表只为让 server.py 的代码行数硬门（ADR-0028 §1）不因新增登记而超限。
+SPEC: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
+    "allocate_boxes": (
+        allocate_boxes,
+        Session.allocate_boxes,
+        ("inspect_field", "push_field", "edit_operator_expression"),
+        "core",
+    ),
+}

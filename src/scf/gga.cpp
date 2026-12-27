@@ -46,7 +46,9 @@ void calc_rho_gradient(
     std::span<std::complex<double>> rho_g, std::span<std::complex<double>> component_g,
     std::span<std::complex<double>> grid_scratch, Buffer<std::complex<double>>& slab_work,
     Buffer<std::complex<double>>& stick_work, Buffer<std::complex<double>>& send_buf,
-    Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans) {
+    Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans,
+    std::span<char> taken_scratch, std::span<std::size_t> locals_scratch,
+    std::span<std::size_t> count_scratch) {
     const std::size_t npt_loc = rho_slab.size();
     assert(gradient_x.size() == npt_loc && "gradient_x 须为 [npt_loc]");
     assert(gradient_y.size() == npt_loc && "gradient_y 须为 [npt_loc]");
@@ -59,7 +61,8 @@ void calc_rho_gradient(
     stage_real_slab(rho_slab, grid_scratch);
     fft_grid_to_g(cd, part, map, ngrid_x, ngrid_y, ngrid_z, stick_columns,
                   std::span<const std::complex<double>>(grid_scratch.data(), grid_scratch.size()),
-                  rho_g, slab_work, stick_work, send_buf, recv_buf, plans);
+                  rho_g, slab_work, stick_work, send_buf, recv_buf, plans, taken_scratch,
+                  locals_scratch, count_scratch);
 
     std::span<double> components[3] = {gradient_x, gradient_y, gradient_z};
     for (std::size_t component = 0; component < 3; ++component) {
@@ -70,7 +73,8 @@ void calc_rho_gradient(
         }
         fft_g_to_grid(cd, part, map, ngrid_x, ngrid_y, ngrid_z, stick_columns,
                       std::span<const std::complex<double>>(component_g.data(), component_g.size()),
-                      grid_scratch, slab_work, stick_work, send_buf, recv_buf, plans);
+                      grid_scratch, slab_work, stick_work, send_buf, recv_buf, plans, taken_scratch,
+                      locals_scratch, count_scratch);
         // 实场梯度的虚部只是 f(-G)=f(G)* 的舍入伴侣，取实部（与 Python numpy 参考同口径）。
         for (std::size_t index = 0; index < npt_loc; ++index) {
             components[component][index] = grid_scratch[index].real();
@@ -87,7 +91,9 @@ void calc_field_divergence(
     std::span<std::complex<double>> g_field, std::span<std::complex<double>> g_accum,
     std::span<std::complex<double>> grid_scratch, Buffer<std::complex<double>>& slab_work,
     Buffer<std::complex<double>>& stick_work, Buffer<std::complex<double>>& send_buf,
-    Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans) {
+    Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans,
+    std::span<char> taken_scratch, std::span<std::size_t> locals_scratch,
+    std::span<std::size_t> count_scratch) {
     const std::size_t npt_loc = divergence.size();
     assert(field_x.size() == npt_loc && "field_x 须为 [npt_loc]");
     assert(field_y.size() == npt_loc && "field_y 须为 [npt_loc]");
@@ -105,7 +111,8 @@ void calc_field_divergence(
         fft_grid_to_g(
             cd, part, map, ngrid_x, ngrid_y, ngrid_z, stick_columns,
             std::span<const std::complex<double>>(grid_scratch.data(), grid_scratch.size()),
-            g_field, slab_work, stick_work, send_buf, recv_buf, plans);
+            g_field, slab_work, stick_work, send_buf, recv_buf, plans, taken_scratch,
+            locals_scratch, count_scratch);
         // Σ_a iG_a·A_a(G)：一次逆变换即散度（G=0 分量的 iG = 0，常数场不贡献）。
         for (std::size_t ig = 0; ig < coefficient_total; ++ig) {
             g_accum[ig] +=
@@ -114,7 +121,8 @@ void calc_field_divergence(
     }
     fft_g_to_grid(cd, part, map, ngrid_x, ngrid_y, ngrid_z, stick_columns,
                   std::span<const std::complex<double>>(g_accum.data(), g_accum.size()),
-                  grid_scratch, slab_work, stick_work, send_buf, recv_buf, plans);
+                  grid_scratch, slab_work, stick_work, send_buf, recv_buf, plans, taken_scratch,
+                  locals_scratch, count_scratch);
     for (std::size_t index = 0; index < npt_loc; ++index) {
         divergence[index] = grid_scratch[index].real();
     }

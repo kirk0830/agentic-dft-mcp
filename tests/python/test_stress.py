@@ -6,7 +6,7 @@
 期望值来源（**独立于应力实现**，不是自证）：
 
 1. **E(V) 压力锚点**：静水压 ``P = −Tr(σ)/3 = −dE/dV``，而 ``dE/dV`` 可以用**与应力无关**的
-   路线得到——把晶胞整体缩放到 ``a(1 ± δ)``（保持立方对称）跑两次 ``run_scf``，取
+   路线得到——把晶胞整体缩放到 ``a(1 ± δ)``（保持立方对称）跑两次 ``run``，取
    ``P = −[E(V+δV) − E(V−δV)]/(2δV)``。两者必须一致：一条腿用 6 个应变分量的中心差分，
    另一条腿只用体积缩放的能量差，除"能量随几何如何变化"外不共享任何代数。
 2. **wave-2/13 记录的 Γ-only EOS 压力**：``docs/design/python-scf-flow.md`` §7.1.2 记录
@@ -39,7 +39,7 @@ from adm.scf import (  # noqa: E402
     calc_strain_tensor,
     calc_strained_geometry,
     calc_stress,
-    run_scf,
+    run,
 )
 from adm.scf.stress import STRAIN_COMPONENTS  # noqa: E402
 
@@ -63,7 +63,7 @@ def ideal_geometry():
 
 
 def scf_input(cell, positions):
-    """``run_scf`` 输入（几何 Å，与 ASE 边界一致）。"""
+    """``run`` 输入（几何 Å，与 ASE 边界一致）。"""
     return {
         "cell": cell,
         "atoms": {"symbols": ["Si", "Si"], "positions": positions},
@@ -101,7 +101,7 @@ def sigma():
 def eos_pressure():
     """独立锚点：立方晶胞体积缩放的 ``P = −dE/dV``（GPa）。
 
-    只调用 ``run_scf`` 的能量：把晶胞与原子坐标一起按 `(1 ± δ)` 缩放（保持立方对称），
+    只调用 ``run`` 的能量：把晶胞与原子坐标一起按 `(1 ± δ)` 缩放（保持立方对称），
     体积按 `(1 ± δ)³` 变化 —— 与应力模块的 6 分量应变差分没有任何共享代数。
     """
     cell, positions = ideal_geometry()
@@ -109,7 +109,7 @@ def eos_pressure():
     energies = []
     for sign in (1.0, -1.0):
         scale = 1.0 + sign * PRESSURE_STEP
-        result = run_scf(scf_input(cell * scale, positions * scale), **tight_options())
+        result = run(scf_input(cell * scale, positions * scale), **tight_options())
         assert result["converged"]
         energies.append(result["energy"])
     # dV = 3δ·V（立方）；P = −dE/dV。
@@ -247,7 +247,7 @@ def test_calc_stress_requires_converged_scf():
     with pytest.raises(ValueError, match="did not converge"):
         calc_stress(
             cell, positions, ["Si", "Si"], kmesh=[1, 1, 1], cutoff=CUTOFF, xc="lda_pz",
-            pp_path=str(PP_PATH), strain_step=STRAIN_STEP, run_scf_kernel=unconverged,
+            pp_path=str(PP_PATH), strain_step=STRAIN_STEP, run_kernel=unconverged,
         )
 
 
@@ -298,7 +298,7 @@ def test_shear_probe_single_component_matrix_element_derivative(component):
     stress = calc_stress(
         cell, positions, ["Si", "Si"], kmesh=[1, 1, 1], cutoff=CUTOFF, xc="lda_pz",
         pp_path=str(PP_PATH), strain_step=STRAIN_STEP,
-        run_scf_kernel=_symmetric_matrix_element_kernel(cell, amplitude, component),
+        run_kernel=_symmetric_matrix_element_kernel(cell, amplitude, component),
     )
     volume = abs(np.linalg.det(cell)) * BOHR_PER_ANGSTROM**3
     i, j = component
@@ -345,7 +345,7 @@ def test_python_fd_shear_closes_with_cpp_matrix_element_derivative():
     stress = calc_stress(
         cell, positions, ["Si", "Si"], kmesh=[1, 1, 1], cutoff=CUTOFF, xc="lda_pz",
         pp_path=str(PP_PATH), strain_step=STRAIN_STEP,
-        run_scf_kernel=_kinetic_like_kernel(cell, g_vectors, weights),
+        run_kernel=_kinetic_like_kernel(cell, g_vectors, weights),
     )
     volume = abs(np.linalg.det(cell)) * BOHR_PER_ANGSTROM**3
     reference = -np.einsum("g,gi,gj->ij", weights, g_vectors, g_vectors) / volume
@@ -369,7 +369,7 @@ def test_trace_identity_with_injected_log_volume_kernel():
 
     stress = calc_stress(
         cell, positions, ["Si", "Si"], kmesh=[1, 1, 1], cutoff=CUTOFF, xc="lda_pz",
-        pp_path=str(PP_PATH), strain_step=STRAIN_STEP, run_scf_kernel=kernel,
+        pp_path=str(PP_PATH), strain_step=STRAIN_STEP, run_kernel=kernel,
     )
     volume = abs(np.linalg.det(cell)) * BOHR_PER_ANGSTROM**3
     # ln det 的中央差分有 O(h²) 截断（实测相对 3.3e-7）；2× bug 会给出 2 倍偏差。
@@ -382,7 +382,7 @@ def test_trace_identity_with_injected_log_volume_kernel():
 
 
 def test_calc_stress_uses_injected_scf_kernel():
-    """注入点：``run_scf_kernel`` 收到变形后的几何 + 同一 cutoff（Pulay 项的来源）。"""
+    """注入点：``run_kernel`` 收到变形后的几何 + 同一 cutoff（Pulay 项的来源）。"""
     cell, positions = ideal_geometry()
     calls = []
 
@@ -401,7 +401,7 @@ def test_calc_stress_uses_injected_scf_kernel():
     stress = calc_stress(
         cell, positions, ["Si", "Si"], kmesh=[1, 1, 1], cutoff=CUTOFF, xc="lda_pz",
         pp_path=str(PP_PATH), strain_step=STRAIN_STEP, scf_options={"max_iter": 3},
-        run_scf_kernel=recorder,
+        run_kernel=recorder,
     )
     assert len(calls) == 12  # 6 个分量 × ±h
     volume = abs(np.linalg.det(cell)) * BOHR_PER_ANGSTROM**3

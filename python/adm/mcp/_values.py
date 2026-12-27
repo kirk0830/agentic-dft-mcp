@@ -191,16 +191,21 @@ def array_payload(values: object) -> np.ndarray:
 def bridge_to_layout(values: object, spec: object, session: object) -> np.ndarray:
     """caller-owned C-order 全网格 → 该场**驻留布局行序**（只对 npt 形状；其余原样）。
 
-    驻留视图是 C++ slab/FFT 行序（``adm.mcp._fields`` 的 ``layout`` 字段），而会话槽存的是
+    方向合同（ADR-0076 D1）：实空间驻留槽是 C++ density slab，C-order→slab 写向 =
+    ``scatter_rows(C_order, density_rows, npt)``；倒空间驻留行序是「行 j → C-order 下标
+    ``density_g_rows[j]``」，C-order→行序写向 = ``gather_rows(C_order, density_g_rows)``。两表
+    索引方向相反（``density_rows`` 是 C-order 行→slab 偏移），不可互换。会话槽存的是
     ``adm.session`` 归约原语口径的 C-order 全网格；``push_field`` 收会话槽句柄时必须过这一道桥，
     否则数值会静默错序（非立方网格立刻错，立方网格看起来像"某个别处的 bug"）。
     """
-    from adm.session import density_g_rows, density_rows, gather_rows
+    from adm.session import density_g_rows, density_rows, gather_rows, scatter_rows
 
     if spec.shape not in (NPT, NPT3):
         return np.asarray(values)
-    rows = density_rows(session) if spec.space == SPACE_REAL else density_g_rows(session)
-    return np.asarray(gather_rows(np.asarray(values), rows))
+    if spec.space == SPACE_REAL:
+        rows = density_rows(session)
+        return np.asarray(scatter_rows(np.asarray(values), rows, int(np.asarray(rows).size)))
+    return np.asarray(gather_rows(np.asarray(values), density_g_rows(session)))
 
 
 def resolve_array(
@@ -240,6 +245,68 @@ def resolve_array(
             "C-order 全网格：用 init_rho_from_atomic / accumulate_rho / mix_rho 回传的会话槽句柄",
         )
     return _BOOK.get(session_id, name)
+
+
+def resolve_channels(
+    reference: object, session_id: str, *, from_resident: bool = False
+) -> list[list[np.ndarray]] | None:
+    """``[ispin][ik]`` 嵌套数组/句柄 → 逐通道逐 k 数组（薄解析；``None`` 原样返回）。"""
+    if reference is None:
+        return None
+    return [
+        [np.asarray(resolve_array(item, session_id, from_resident=from_resident)) for item in channel]
+        for channel in reference
+    ]
+
+
+def spin_energy_kwargs(
+    session_id: str,
+    *,
+    wfc_by_channel: object,
+    evals_by_channel: object,
+    nspin: int,
+    vxc_grid: object,
+) -> dict:
+    """``calc_energy`` 的 ``nspin=2`` 基本门可选透传（薄解析，无公式；缺省返回空 dict）。"""
+    extra: dict = {}
+    if wfc_by_channel is not None:
+        extra["wfc_by_channel"] = resolve_channels(wfc_by_channel, session_id)
+    if evals_by_channel is not None:
+        extra["evals_by_channel"] = resolve_channels(evals_by_channel, session_id)
+    if int(nspin) != 1:
+        extra["nspin"] = int(nspin)
+    if vxc_grid is not None:
+        extra["vxc_grid"] = resolve_array(vxc_grid, session_id)
+    return extra
+
+
+def force_wfc_kwargs(session_id: str, wfc_by_channel: object) -> dict:
+    """``forces`` 的逐通道 ``wfc_by_channel`` 可选透传（每项 ``(n_occ_ispin, ng)``）。"""
+    if wfc_by_channel is None:
+        return {}
+    return {
+        "wfc_by_channel": [
+            np.asarray(resolve_array(item, session_id, from_resident=True))
+            for item in wfc_by_channel
+        ]
+    }
+
+
+def resolve_kweights(reference: object, session_id: str) -> np.ndarray:
+    """装配原语的 k 权重入参：**必填**（漏传/``None`` 即 :data:`BAD_ARGUMENT`，禁静默 NaN）。
+
+    ``resolve_array(None)`` 原样返回 ``None``，下游 ``np.asarray(None, dtype=float64)`` 会变成
+    ``nan``（坏值传播，不是等权回退）——分配/能量/力/应力五个装配 tool 在入口统一走本函数：
+    权重要么来自 ``make_mp_kmesh`` / ``calc_ir_kpoints`` 的 ``weights``（内联），要么来自会话槽/
+    备料句柄；缺省不猜等权。
+    """
+    if reference is None:
+        raise RegistryError(
+            BAD_ARGUMENT,
+            "kweights 必填（(nk,) 权重，Σw=1）：传 make_mp_kmesh 或 calc_ir_kpoints 回传的 weights"
+            "（内联列表或 buf://prep/... 句柄）——不做缺省等权回退，也不接受 None",
+        )
+    return np.asarray(resolve_array(reference, session_id), dtype=np.float64).reshape(-1)
 
 
 def _read_resident(session_id: str, name: str, index: int | None) -> np.ndarray:

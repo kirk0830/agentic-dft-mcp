@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(adm_kernel VERSION 0.1.0 LANGUAGES CXX)
+project(adm_kernel VERSION 0.1.3 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -28,6 +28,8 @@ option(ADM_BUILD_PYTHON "构建 pybind11 扩展 adm._core" OFF)
 # ADR-0041 D6：Stage M 双层 compute server（RPC client ↔ SPMD server）的 C++ 服务端 exe。
 # 默认 OFF（不进常规构建）；MPI OFF 构建同样产出 serial server（P=1 平凡分支，免 mpirun）。
 option(ADM_BUILD_SERVER "构建 Stage M compute server（server/adm_compute_server）" OFF)
+# ADR-0065（wave-22/B9）：C++ 核级微基准可执行文件 microbench（观测资产，不注册 CTest、不进 CI）。
+option(ADM_BUILD_BENCH "构建 C++ 微基准可执行文件 microbench（不注册 CTest；ADR-0065）" OFF)
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
@@ -50,11 +52,14 @@ find_package(OpenBLAS REQUIRED)
 # ADR-0051 A1.2：LAPACK 由 OpenBLAS 提供（撤独立 lapack 包）；cmake/FindLAPACK.cmake 覆盖内置
 # 模块，把 LAPACK 面收进同一权威根并导出 LAPACK::LAPACK。
 find_package(LAPACK REQUIRED)
-# ADR-0049 D3：libxc 的 API 兼容下界（5.2）是 find_package VERSION 的唯一表达；
-# 精确 pin（5.2.3）由 Findlibxc 在 configure 期断言。
-find_package(libxc 5.2 REQUIRED)
+# ADR-0049 D3：libxc 的 API 兼容下界（7.2）是 find_package VERSION 的唯一表达；
+# 精确 pin（7.2.1）由 Findlibxc 在 configure 期断言。
+find_package(libxc 7.2 REQUIRED)
 find_package(Eigen3 REQUIRED)  # 仅作测试 oracle（record 档，不 pin）
 find_package(GTest REQUIRED)   # record 档，不 pin
+# RULES §6 混合层级：OpenMP = 主机线程层（编译器运行时 libgomp，非新增依赖包）。
+# wave-21/W1 盒求积核按 thread_policy 的 OMP_NUM_THREADS 配额开盒间并行。
+find_package(OpenMP REQUIRED COMPONENTS CXX)
 # ADR-0041 增补 A1：RPC payload codec 走 msgpack（纯头文件，MSGPACK_NO_BOOST）。
 # **MODULE 模式是硬要求**（ADR-0049 D5 §1）：conda-forge 的 msgpack-cxx config target 无条件
 # INTERFACE_LINK_LIBRARIES Boost::boost + find_dependency(Boost)，让它在解析路径上就等于把
@@ -97,10 +102,17 @@ add_library(adm_kernel
   src/parallel/mpi_request.cpp
   src/parallel/comm_ops.cpp
   src/parallel/fft_grid_rank_partition.cpp
+  src/parallel/box_exchange.cpp
   src/pw/planewave_parallel_mapping.cpp
   src/pw/planewave_enumeration.cpp
   src/pw/planewave_layout.cpp
   src/pw/hpsi.cpp
+  src/pw/box_quadrature.cpp
+  src/pw/box_cache.cpp
+  src/pw/box_fft.cpp
+  src/pw/box_spectral.cpp
+  src/pw/grid_interpolate.cpp
+  src/pw/spectral_sum.cpp
   src/fft/fft_transpose.cpp
   src/fft/fft_kernel.cpp
   src/fft/fft_threads.cpp
@@ -119,11 +131,15 @@ add_library(adm_kernel
   src/scf/rayleigh_ritz.cpp
   src/scf/davidson.cpp
   src/scf/matrixfree.cpp
+  src/scf/box_hamiltonian.cpp
+  src/scf/box_force.cpp
+  src/scf/quadratic_contract.cpp
   src/scf/stress.cpp
   src/scf/stress_gga.cpp
   src/scf/stress_gga_spin.cpp
   src/scf/ewald.cpp
   src/scf/forces.cpp
+  src/math/cubic_spline.cpp
   src/rpc/frame.cpp
   src/rpc/codec.cpp)
 add_library(adm_kernel::adm_kernel ALIAS adm_kernel)
@@ -153,6 +169,11 @@ target_link_libraries(adm_kernel PUBLIC
   libxc::libxc
   msgpack::msgpack)
 
+# PRIVATE：-fopenmp 只作用于内核 TU（omp pragma 只在 src/pw/box_quadrature.cpp、
+# src/pw/grid_interpolate.cpp 与 src/pw/spectral_sum.cpp 三处热点核）；静态库的链接依赖
+# （libgomp）仍随 $<LINK_ONLY> 传给消费者。
+target_link_libraries(adm_kernel PRIVATE OpenMP::OpenMP_CXX)
+
 if(ADM_HAS_MPI)
   target_compile_definitions(adm_kernel PUBLIC ADM_HAS_MPI)
   target_link_libraries(adm_kernel PUBLIC MPI::MPI_CXX)
@@ -167,4 +188,8 @@ endif()
 
 if(ADM_BUILD_SERVER)
   add_subdirectory(server)
+endif()
+
+if(ADM_BUILD_BENCH)
+  add_subdirectory(bench)
 endif()

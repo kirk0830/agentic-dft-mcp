@@ -12,7 +12,7 @@
 期望值来源（独立外部钉死）：``G = 0`` 处 ``S_m_κ(0) = Σ_{a∈κ} ζ_a``，配逐物种径向
 ``∫4πr²ρ_κdr = z_κ`` 后 ``∫ρ_mag dr = Σ_a m_a``；``nspecies == 1`` 的逐位硬门对照旧单物种表达式
 （``_magnetization_structure_factor`` / ``_rho_grid_from_structure_factor`` 仍被本模块的既有测试
-直接消费，故保留为参照 oracle；全链路 ``run_scf`` vs HEAD 的逐位硬门在
+直接消费，故保留为参照 oracle；全链路 ``run`` vs HEAD 的逐位硬门在
 :mod:`test_pp_species_bag` 的 ``h_spin`` 用例）。
 
 运行（abk-py 环境）：
@@ -37,7 +37,7 @@ from adm.scf import (  # noqa: E402
     prepare_input,
 )
 from adm.scf.ewald import calc_ewald_energy  # noqa: E402
-from adm.scf.run_scf._setup import (  # noqa: E402
+from adm.scf.driver._setup import (  # noqa: E402
     _check_spin_seeding,
     _magnetization_factors_from_species,
     _magnetization_structure_factor,

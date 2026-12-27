@@ -1,8 +1,8 @@
-"""生成 C libxc 5.2.3（ctypes 路径）对 ``calc_exc_vxc_libxc`` 的 Python 对照基准（任务卡 BL-gga-01）。
+"""生成 C libxc 7.2.1（ctypes 路径）对 ``calc_exc_vxc_libxc`` 的 Python 对照基准（任务卡 BL-gga-01）。
 
 被测实现：``include/adm/scf/potential.h`` 的 ``calc_exc_vxc_libxc``（C++ 直调 libxc）。
 对照基线：``python/adm/scf/potential.py::calc_exc_vxc_lda_libxc``（ctypes 包**同一个**
-``libxc.so.9`` 5.2.3）。二者同源（ADR-0031：Python 与 C++ 落在一个二进制上），故这是
+``libxc.so.15`` 7.2.1）。二者同源（ADR-0031：Python 与 C++ 落在一个二进制上），故这是
 「Python libxc == C++ libxc」的逐位/紧容差硬门（C++ 侧判据 1e-15，实测逐位相同）。
 
 ρ 不重新生成：直接取 ``tests/data/xc/<case>_p<P>.txt``（wave-3/05 的硬编码 PZ 基准）里**同一

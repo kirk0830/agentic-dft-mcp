@@ -8,8 +8,11 @@
 每步耗时（`总时间 / n_iterations`）。``kmesh = (3,3,3)`` 全网格 = 27 k；``use_symmetry=True``
 时是 ir-k = 4 k。串行基线是 ``n_workers=1``。
 
+注意：k 并行只在稠密策略下建池（``eigensolver=EigensolverStrategy.DENSE``）；默认
+``MATRIX_FREE`` 不建池、``n_workers`` 被忽略，本脚本显式传 ``DENSE`` 才是在测 k 并行加速。
+
 注意：串行路径用父进程默认的多线程 BLAS，worker 里把 OpenBLAS 钉到 1 线程（fork 后继承的
-线程池会退化，见 ``run_scf._k_worker_main``），故两者数值只到 ULP 级一致（测试容差 1e-11）。
+线程池会退化，见 ``driver._k_worker_main``），故两者数值只到 ULP 级一致（测试容差 1e-11）。
 """
 
 import os
@@ -20,7 +23,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from adm.scf import run_scf  # noqa: E402  (须在 sys.path 修正后导入；纯示例脚本)
+from adm.scf import run  # noqa: E402  (须在 sys.path 修正后导入；纯示例脚本)
+from adm.scf.driver import EigensolverStrategy  # noqa: E402
 
 PP_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"
 LATTICE_ANGSTROM = 5.43
@@ -47,13 +51,14 @@ def si_input(kmesh):
 def measure(kmesh, n_workers, use_symmetry=False):
     """跑一次 SCF，返回 (墙钟秒, 迭代数, 是否收敛)。"""
     start = time.perf_counter()
-    result = run_scf(
+    result = run(
         si_input(kmesh),
         max_iter=200,
         tol_drho=1e-8,
         tol_energy=1e-8,
         use_symmetry=use_symmetry,
         n_workers=n_workers,
+        eigensolver=EigensolverStrategy.DENSE,
     )
     return time.perf_counter() - start, result["n_iterations"], result["converged"]
 

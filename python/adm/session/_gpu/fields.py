@@ -11,7 +11,9 @@
 - ``allocate_eigensolve``：``wfc`` / ``wfc_back`` / ``hpsi_apply`` / ``hpsi_rotated`` / ``evals``；
 - ``allocate_kb``：``kinetic`` / ``g_shifted`` / ``kb_p`` / ``kb_c_block``；
 - ``allocate_rho``：``rho_complex``；
-- ``allocate_potential``：``vh_g`` / ``vloc_g`` / ``vxc_grid`` / ``vxc_complex`` / ``vxc_g``；
+- ``allocate_potential``：``vh_g`` / ``vloc_g`` / ``vxc_grid`` / ``vxc_complex`` / ``vxc_g``，
+  以及 G6a ``vloc_lr_g``（范围分离长程局域势 G 表；setup 一次建、act 零 FFT 直读；就绪位
+  走 workspace 的 ``vloc_lr_ready`` 属性，不由 ``GROUPS`` 分配位表达）；
 - ``allocate_forces``：``positions`` / ``charges`` / ``vloc_form_factor`` /
   ``core_form_factor`` +
   device 中间量槽（25e-2c G7）：``g_cart``（setup 一次性下推的 G 矢量）/ ``density_g`` /
@@ -21,7 +23,15 @@
   ``gradient_spin`` ``(npt, 2, 3)``（nspin=1 ``(npt, 3)``，写点按场形定尺）、``grid_g_cart``
   ``(npt, 3)``（全网格 G，setup 一次性下推，D2 容忍））；
 - ``allocate_pwproj``：``pwproj_radial`` / ``pwproj_grid_radius`` / ``pwproj_grid_weights``
-  （F 组径向小表 device 槽；25e-2b GPU 获 pwproj 面，行序恒等约定不变）。
+  （F 组径向小表 device 槽；25e-2b GPU 获 pwproj 面，行序恒等约定不变）；
+- ``allocate_boxes``（G1）：盒自有格点五场 + offsets（``box_grid_origin`` / ``spacing`` /
+  ``shape`` / ``weights`` / ``mask`` / ``offsets``；dtype 沿 CPU，几何 setup 一次下推）。
+- ``init_box_cache``（G2，ADR-0078 D3）：S1 盒径向样条槽（``box_beta_spline`` /
+  ``box_short_spline``，逐物种 ``(channels, 4, nmesh-1)``）+ S2 七表
+  （``box_beta_y_uniform`` / ``box_beta_y_spherical`` / ``box_short_values`` /
+  ``box_upload_weights`` / ``box_upload_offsets`` / ``spherical_upload_weights`` /
+  ``spherical_upload_offsets``）+ ``box_beta_y_gradient``（C20 ∇βY 表）；组标签沿 MCP
+  registry 的 ``boxes``（就绪位走 workspace 的 ``box_*_ready`` 属性，不由 ``GROUPS`` 分配位表达）。
 """
 
 from __future__ import annotations
@@ -40,7 +50,41 @@ KPOINT = "kpoint"
 SPECIES = "species"
 
 #: prepare 组名（与生命周期方法的对应关系见模块 docstring）。
-GROUPS = ("setup", "eigensolve", "kb", "rho", "potential", "forces", "pwproj")
+GROUPS = ("setup", "eigensolve", "kb", "rho", "potential", "forces", "pwproj", "boxes")
+
+#: 盒几何 device 槽名（G1：盒自有格点五场 + offsets；顺序稳定）。
+BOX_GEOMETRY_FIELDS = (
+    "box_grid_origin",
+    "box_grid_spacing",
+    "box_grid_shape",
+    "box_grid_weights",
+    "box_grid_mask",
+    "box_grid_offsets",
+)
+
+#: 球格点求积两表 device 槽名（wave-21/E4；G2 GPU device 化：allocate_boxes 一次下推）。
+BOX_SPHERICAL_FIELDS = ("box_spherical_points", "box_spherical_weights")
+
+#: S1 盒径向样条 device 槽（G2；逐物种 ``(channels, 4, nmesh-1)``：constant/linear/quadratic/cubic）。
+BOX_SPLINE_FIELDS = ("box_beta_spline", "box_short_spline")
+
+#: S2 盒缓存表 + C20 ∇βY 梯度表 device 槽名（G2；名同 threads/MPI 访问器；顺序稳定）。
+BOX_CACHE_TABLE_FIELDS = (
+    "box_beta_y_uniform",
+    "box_beta_y_uniform_gradient",
+    "box_beta_y_spherical",
+    "box_beta_y_gradient",
+    "box_short_values",
+    "box_short_gradient",
+    "box_points",
+    "box_upload_weights",
+    "box_upload_offsets",
+    "spherical_upload_weights",
+    "spherical_upload_offsets",
+)
+
+#: 盒缓存全部 device 槽（S1 样条 + S2 七表 + gradient；descriptor 字节入账口径）。
+BOX_CACHE_FIELDS = BOX_SPLINE_FIELDS + BOX_CACHE_TABLE_FIELDS
 
 
 @dataclass(frozen=True)
@@ -79,6 +123,8 @@ FIELDS: dict[str, FieldSpec] = {
     "vxc_grid": FieldSpec(np.float64, NONE, "potential"),
     "vxc_complex": FieldSpec(np.complex128, NONE, "potential"),
     "vxc_g": FieldSpec(np.complex128, NONE, "potential"),
+    # G6a（ADR-0078）：长程局域势 G 表（(ng,) 势场，density 倒空间恒等行序；禁 ng×ng）
+    "vloc_lr_g": FieldSpec(np.complex128, NONE, "potential"),
     # allocate_forces
     "positions": FieldSpec(np.float64, NONE, "forces"),
     "charges": FieldSpec(np.float64, NONE, "forces"),
@@ -101,6 +147,31 @@ FIELDS: dict[str, FieldSpec] = {
     "pwproj_radial": FieldSpec(np.float64, SPECIES, "pwproj"),
     "pwproj_grid_radius": FieldSpec(np.float64, SPECIES, "pwproj"),
     "pwproj_grid_weights": FieldSpec(np.float64, SPECIES, "pwproj"),
+    # allocate_boxes（G1）：盒自有格点五场 + offsets（dtype 沿 CPU；box_grid_shape 以 f64
+    # 精确保存整数语义，见 _boxes/geometry.py:_build_local_arrays）
+    "box_grid_origin": FieldSpec(np.float64, NONE, "boxes"),
+    "box_grid_spacing": FieldSpec(np.float64, NONE, "boxes"),
+    "box_grid_shape": FieldSpec(np.float64, NONE, "boxes"),
+    "box_grid_weights": FieldSpec(np.float64, NONE, "boxes"),
+    "box_grid_mask": FieldSpec(np.float64, NONE, "boxes"),
+    "box_grid_offsets": FieldSpec(np.int64, NONE, "boxes"),
+    # 球格点两表（wave-21/E4；G2 GPU device 化）
+    "box_spherical_points": FieldSpec(np.float64, NONE, "boxes"),
+    "box_spherical_weights": FieldSpec(np.float64, NONE, "boxes"),
+    # init_box_cache（G2）：S1 样条槽（逐物种）+ S2 七表 + ∇βY 梯度表
+    "box_beta_spline": FieldSpec(np.float64, SPECIES, "boxes"),
+    "box_short_spline": FieldSpec(np.float64, SPECIES, "boxes"),
+    "box_beta_y_uniform": FieldSpec(np.float64, NONE, "boxes"),
+    "box_beta_y_uniform_gradient": FieldSpec(np.float64, NONE, "boxes"),
+    "box_beta_y_spherical": FieldSpec(np.float64, NONE, "boxes"),
+    "box_beta_y_gradient": FieldSpec(np.float64, NONE, "boxes"),
+    "box_short_values": FieldSpec(np.float64, NONE, "boxes"),
+    "box_short_gradient": FieldSpec(np.float64, NONE, "boxes"),
+    "box_points": FieldSpec(np.float64, NONE, "boxes"),
+    "box_upload_weights": FieldSpec(np.float64, NONE, "boxes"),
+    "box_upload_offsets": FieldSpec(np.float64, NONE, "boxes"),
+    "spherical_upload_weights": FieldSpec(np.float64, NONE, "boxes"),
+    "spherical_upload_offsets": FieldSpec(np.float64, NONE, "boxes"),
 }
 
 

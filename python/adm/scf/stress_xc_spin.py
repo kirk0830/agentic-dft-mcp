@@ -22,8 +22,8 @@ numpy 参考核 + 组装入口：
 
 **XC 标量的同源口径**：``E_xc`` 与 ``Σ_s∫v_xc^s·ρ_s`` 在生产路径（
 :func:`adm.scf.stress_analytic.stress_state_from_reference`、
-:func:`adm.scf.stress_run_scf.stress_state_from_run_scf`）直接取参考 SCF 的
-``energy_terms["xc"]`` / ``energy_terms["rho_vxc"]``——**与 run_scf 的能量项逐位同源**。
+:func:`adm.scf.stress_run.stress_state_from_result`）直接取参考 SCF 的
+``energy_terms["xc"]`` / ``energy_terms["rho_vxc"]``——**与 run 的能量项逐位同源**。
 state 未给这两个标量时才由同一批势核从密度现算（golden/oracle 与逐项对照路径）。
 
 **正交组合**：本模块只碰 XC 项（依赖**总密度**与**逐通道价密度**，与物种无关）；逐物种的
@@ -32,7 +32,7 @@ state 未给这两个标量时才由同一批势核从密度现算（golden/orac
 
 ``state`` 的增量键（其余键同 :func:`adm.scf.stress_analytic.calc_stress_analytic`）：
 
-- ``xc``：``"lda_pz"``（缺省）或 ``"pbe"``（GGA，与 run_scf 的 ``xc`` 同口径）。
+- ``xc``：``"lda_pz"``（缺省）或 ``"pbe"``（GGA，与 run 的 ``xc`` 同口径）。
 - ``rho_spin_grid``：``(npt, nspin)`` 价密度（Bohr⁻³，C-order 展平网格，通道末轴）；
   缺省（``None``）= nspin=1 且密度在 ``rho_grid``。
 - ``xc_energy`` / ``rho_vxc_integral``：参考 SCF 的 ``E_xc`` 与 ``Σ_s∫v_xc^s·ρ_s``（Hartree）；
@@ -53,6 +53,7 @@ from .potential import (
     _gga_spin_coupling,
     _gga_spin_gradient,
     _gga_spin_sigma,
+    _symmetrize_closed_shell_sigma_potential,
     calc_exc_vxc_gga_libxc,
     calc_exc_vxc_gga_spin_libxc,
     calc_exc_vxc_lda_spin,
@@ -179,7 +180,10 @@ def gga_flux_field(rho_spin, g_cart, grid_shape):
     ``C_aa = 2·vsigma_aa``、``C_ab = vsigma_ab``（``σ`` 的二次型/双线性偏导），由
     :func:`adm.scf.potential._gga_spin_coupling` 给出——与 SCF 势核**同一函数**，故 ``A`` 与
     ``v_xc = vrho − ∇·A`` 的 ``A`` 同源。``vsigma`` 按**总密度**掩码到占据点（真空点的 vsigma
-    ∝ ρ^{-4/3} 会把噪声经谱散度摊到全网格，破坏 FD 硬门）。
+    ∝ ρ^{-4/3} 会把噪声经谱散度摊到全网格，破坏 FD 硬门）。ζ=0 闭壳层（两通道逐位相等）时
+    ``vsigma_uu/vsigma_dd`` 与势核走同一对称化（ADR-0082 D14，
+    :func:`adm.scf.potential._symmetrize_closed_shell_sigma_potential`），保证 ``A`` 与对称化后
+    的 ``v_xc`` 同源一致（真磁 ``ζ ≠ 0`` / ``nspin = 1`` 逐位不变）。
 
     Args
         rho_spin: ``(npt, nspin)`` 价密度（每通道，Bohr⁻³）。
@@ -198,6 +202,7 @@ def gga_flux_field(rho_spin, g_cart, grid_shape):
     correlation = libxc.calc_gga_exc_vxc_spin(density, sigma, nspin, libxc.GGA_C_PBE)
     occupied = density.sum(axis=-1) > OCCUPIED_THRESHOLD
     sigma_potential = np.where(occupied[..., None], exchange[2] + correlation[2], 0.0)
+    sigma_potential = _symmetrize_closed_shell_sigma_potential(density, sigma_potential)
     return gradient, np.einsum("...ab,...bi->...ai", _gga_spin_coupling(sigma_potential), gradient)
 
 
@@ -216,7 +221,7 @@ def _grid_inputs(state, points):
 
 
 def _xc_grids(rho_spin, xc, g_cart, grid_shape):
-    """逐次 XC 求值（``exc`` 与 ``vxc``），与 run_scf 的 XC 注入点逐字同源。
+    """逐次 XC 求值（``exc`` 与 ``vxc``），与 run 的 XC 注入点逐字同源。
 
     ``nspin=1`` + ``pbe`` 用 :func:`adm.scf.potential.calc_exc_vxc_gga_libxc`、``nspin=2`` +
     ``pbe`` 用 :func:`adm.scf.potential.calc_exc_vxc_gga_spin_libxc`、``lda_pz`` 用
@@ -242,7 +247,7 @@ def calc_stress_xc_terms(state: Mapping[str, Any], volume: float) -> tuple:
     （``StressAnalytic.total`` 的七项之和已含在 ``xc`` 里）。
 
     标量口径：state 给出 ``xc_energy`` / ``rho_vxc_integral``（生产路径 = 参考 SCF 的
-    ``energy_terms["xc"]`` / ``energy_terms["rho_vxc"]``）即**直接用**，保证与 run_scf 能量项
+    ``energy_terms["xc"]`` / ``energy_terms["rho_vxc"]``）即**直接用**，保证与 run 能量项
     同源；缺哪个就由同一批势核从密度现算那个（golden/oracle 路径）。
 
     Raises

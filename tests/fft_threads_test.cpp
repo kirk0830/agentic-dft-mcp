@@ -159,7 +159,10 @@ struct Workspace {
     Workspace(const Layout& layout, const adm::FftGridRankPartition& part)
         : slab_work(part.nplane_local * plane_size(layout)),
           stick_work(part.ns_local * layout.ngrid_z), send_buf(scratch_count(part, layout.ngrid_z)),
-          recv_buf(scratch_count(part, layout.ngrid_z)), plans(adm::FFT_PLAN_COUNT) {
+          recv_buf(scratch_count(part, layout.ngrid_z)),
+          // ADR-0079 D3：布局校验工作区 caller-owned、setup 定尺复用。
+          validate_taken(plane_size(layout), 0), validate_locals(part.ns_local, 0U),
+          validate_counts(part.nrank, 0U), plans(adm::FFT_PLAN_COUNT) {
         adm::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
                             part.ns_local, slab_work, stick_work, plans);
     }
@@ -175,6 +178,9 @@ struct Workspace {
     adm::Buffer<Complex> stick_work;
     adm::Buffer<Complex> send_buf;
     adm::Buffer<Complex> recv_buf;
+    std::vector<char> validate_taken;
+    std::vector<std::size_t> validate_locals;
+    std::vector<std::size_t> validate_counts;
     adm::Buffer<fftw_plan> plans;
 };
 
@@ -183,7 +189,8 @@ void forward(const adm::CommunicationDomain& cd, const adm::FftGridRankPartition
              std::span<const Complex> field_grid, std::span<Complex> field_g, Workspace& work) {
     adm::fft_grid_to_g(cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
                        layout.stick_columns, field_grid, field_g, work.slab_work, work.stick_work,
-                       work.send_buf, work.recv_buf, work.plans);
+                       work.send_buf, work.recv_buf, work.plans, work.validate_taken,
+                       work.validate_locals, work.validate_counts);
 }
 
 void inverse(const adm::CommunicationDomain& cd, const adm::FftGridRankPartition& part,
@@ -191,7 +198,8 @@ void inverse(const adm::CommunicationDomain& cd, const adm::FftGridRankPartition
              std::span<const Complex> field_g, std::span<Complex> field_grid, Workspace& work) {
     adm::fft_g_to_grid(cd, part, map, layout.ngrid_x, layout.ngrid_y, layout.ngrid_z,
                        layout.stick_columns, field_g, field_grid, work.slab_work, work.stick_work,
-                       work.send_buf, work.recv_buf, work.plans);
+                       work.send_buf, work.recv_buf, work.plans, work.validate_taken,
+                       work.validate_locals, work.validate_counts);
 }
 
 // 确定性伪随机（测试只需可复现）。
@@ -267,18 +275,15 @@ void serial_work_loop(void* (*work)(char*), char* jobdata, std::size_t element_s
     }
 }
 
-// --- 既有 FFT golden 的零 churn 摘要（T6） ---------------------------------------------
-// 本卡不改 golden 及其生成器；下面的摘要常量 = 交付时 tests/data/fft_kernel/* 与
-// tools/gen_fft_golden.py 的 FNV-1a 64 指纹。任何"悄悄重生成 golden / 放宽容差"都会改这里，
-// 从而必须先改测试常量并在任务卡里说明理由。合法重生成 golden 时须同步更新该基线。
-// 基线更新记录：wave-6/17a（ADR-0043 改名批）——`tools/gen_fft_golden.py` 的 import/路径字串
-// 由 abk→adm（`from adm.scf import ...`），`tests/data/fft_kernel/*` 字节零改（digest 只随生成器
-// 文本变），故按"合法变更同步基线"规则更新常量。
-// 基线重钉：2026-12-10（abk→adm 文档清理批，commit c99d686）——`tests/data/fft_kernel/README.md`
-// 改 3 行失效路径（include/abk→include/adm、python/abk→python/adm），数值 golden（*.txt）与
-// `tools/gen_fft_golden.py` 逐字节零改；故 digest 合法变化，在此重钉，门语义（逐字节钉住）不变、
-// 不放宽任何容差。原值 18267017294339822584（wave-6/17a 基线）留注备查。
-constexpr std::uint64_t GOLDEN_DIGEST = 913097654598904472ULL;
+// --- 冻结 FFT golden 数据的零 churn 摘要（T6） -----------------------------------------
+// 下面的摘要常量 = tests/data/fft_kernel/*（仅 golden 数据文件集，含 README）的 FNV-1a 64 指纹。
+// 任何"悄悄改动冻结 golden"都会改这里，从而必须先改测试常量并在任务卡里说明理由。
+// ADR-0061（并行 FFT 路线退休删除）：原生成器脚本已移入仓外隔离区，
+// golden 冻结为历史参考、不再可再生（可再生性丧失为用户接受代价）；因此本门只钉冻结 golden
+// 数据本身，不再涵盖生成器，也不 over-claim 再生能力。
+// 基线重算记录：2026-12-18（R5 卡，ADR-0061）——digest 文件集去掉已隔离的生成器脚本，
+// golden 数据文件零改动；原值 913097654598904472（含生成器文件集）留注备查。
+constexpr std::uint64_t GOLDEN_DIGEST = 15410262445153409697ULL;
 constexpr std::uint64_t FNV_OFFSET_BASIS = 14695981039346656037ULL;
 constexpr std::uint64_t FNV_PRIME = 1099511628211ULL;
 
@@ -465,7 +470,8 @@ TEST(FftThreadsTest, CleanupAfterDestroy) {
     SUCCEED(); // 走到这里即"destroy 后 cleanup"未崩溃
 }
 
-// T6（零 churn 门）：既有 FFT golden 与生成器逐字节不变（本卡不重生成、不放宽容差）。
+// T6（零 churn 门）：冻结 FFT golden 数据逐字节不变（ADR-0061：生成器已隔离，golden 不可再生，
+// 本门只保护冻结数据本身，不放宽容差）。
 TEST(FftThreadsTest, ExistingGoldenZeroChurn) {
     const std::filesystem::path golden_path =
         std::filesystem::path(ADM_TEST_DATA_DIR) / "fft_kernel";
@@ -477,7 +483,6 @@ TEST(FftThreadsTest, ExistingGoldenZeroChurn) {
         }
     }
     ASSERT_FALSE(files.empty());
-    files.push_back(std::filesystem::path(ADM_SOURCE_DIR) / "tools" / "gen_fft_golden.py");
     std::sort(files.begin(), files.end());
 
     std::uint64_t digest = FNV_OFFSET_BASIS;
@@ -492,5 +497,5 @@ TEST(FftThreadsTest, ExistingGoldenZeroChurn) {
     RecordProperty("file_count", std::to_string(files.size()));
     RecordProperty("golden_digest", std::to_string(digest));
     EXPECT_EQ(digest, GOLDEN_DIGEST)
-        << "tests/data/fft_kernel/* 或 tools/gen_fft_golden.py 被改动（本卡要求零 churn）";
+        << "冻结的 tests/data/fft_kernel/* golden 数据被改动（ADR-0061：零 churn）";
 }

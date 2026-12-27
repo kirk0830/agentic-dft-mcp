@@ -56,7 +56,7 @@ pytest.importorskip("fastmcp", reason="MCP 端到端测试需要 fastmcp（pip e
 
 from adm import bulk_transport  # noqa: E402
 from adm.bulk_transport import _common  # noqa: E402
-from adm.mcp.server import build_server  # noqa: E402
+from adm.mcp.server import TOOL_COUNT, build_server  # noqa: E402
 from fastmcp import Client  # noqa: E402
 from mcp_server_cases import (  # noqa: E402
     Bridge,
@@ -456,7 +456,7 @@ def test_socket_fallback_chain_is_real(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_tool_surface_and_inline_threshold_are_untouched() -> None:
-    """tool 面 54（bulk 通道本身不新增 tool；wave-11 admmod +3、25c-2 pwproj +2 已计）；缺省 4096 内联路径不变。"""
+    """tool 面与 ``TOOL_COUNT`` 一致（bulk 通道本身不新增 tool）；缺省 4096 内联路径不变。"""
 
     async def scenario() -> tuple[int, dict, dict, dict]:
         async with Client(build_server()) as client:
@@ -486,7 +486,7 @@ def test_tool_surface_and_inline_threshold_are_untouched() -> None:
                 await bridge.call("close", session_id=session_id)
 
     count, small_default, small_transport, large_default = asyncio.run(scenario())
-    assert count == 58, "bulk transport 本身不新增 tool（wave-14/25c-2 pwproj 两枚 + wave-B feedback + Wave C 两枚 + wave-17 execute_sequence 已计入）"
+    assert count == TOOL_COUNT, "bulk transport 本身不新增 tool（工具面计数由 TOOL_COUNT 动态派生）"
     assert small_default["data"] is not None, "缺省路径 ≤4096 元素仍内联（阈值不放宽）"
     assert small_transport["data"] is None, "显式 transport 时即使小数组也走通道"
     assert small_transport["transport"]["nbytes"] == 2 * 8

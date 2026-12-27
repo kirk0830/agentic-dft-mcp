@@ -88,10 +88,15 @@ class Case:
             [int(mesh["r"].size) for mesh in self.mesh],
         )
         for kappa in range(self.nspecies):
-            context.pwproj_radial(kappa)[:] = self.channels[kappa][2]
-            context.pwproj_grid_radius(kappa)[:] = np.asarray(self.mesh[kappa]["r"])
-            context.pwproj_grid_weights(kappa)[:] = np.asarray(self.mesh[kappa]["rab"])
-        context.positions()[:] = self.positions
+            # 内部写句柄：绑定层对外递出只读（ADR-0072 D5），测试夹具经 writeable=True 供 staging。
+            context.pwproj_radial(kappa, writeable=True)[:] = self.channels[kappa][2]
+            context.pwproj_grid_radius(kappa, writeable=True)[:] = np.asarray(
+                self.mesh[kappa]["r"]
+            )
+            context.pwproj_grid_weights(kappa, writeable=True)[:] = np.asarray(
+                self.mesh[kappa]["rab"]
+            )
+        context.positions(writeable=True)[:] = self.positions
         self.columns = self._mapping_columns()
         context.prepare_kb_from_pwproj(self.columns)
         self.context = context
@@ -122,7 +127,9 @@ class Case:
         """G+k = G(本 rank 球内行) + k（G 由 Miller 三元组 × 倒格矢给出）。"""
         triples = np.asarray(self.context.map_wave(ik).g_miller_index, dtype=np.float64)
         reciprocal = np.asarray(self.context.reciprocal(), dtype=np.float64).reshape(3, 3)
-        self.context.g_shifted(ik)[:] = triples.reshape(-1, 3) @ reciprocal + self.k_cart[ik]
+        self.context.g_shifted(ik, writeable=True)[:] = (
+            triples.reshape(-1, 3) @ reciprocal + self.k_cart[ik]
+        )
         return np.array(self.context.g_shifted(ik))
 
     def oracle(self, ik, shifted):
@@ -189,7 +196,7 @@ def test_zero_vector_rows_are_exact_for_l_positive():
     silicon, _ = read_pair()
     case = Case([silicon], [0, 0], [[0.0, 0.0, 0.0], [2.7, 2.7, 2.7]], [[0.0, 0.0, 0.0]])
     case.fill_shifted(0)
-    case.context.g_shifted(0)[0, :] = 0.0  # 强制一行 G+k = 0
+    case.context.g_shifted(0, writeable=True)[0, :] = 0.0  # 强制一行 G+k = 0
     case.context.kb_from_pwproj(0)
     row = np.array(case.context.kb_p(0)).reshape(-1, case.context.kb_rank)[0]
     # KB 列序 l=0 块在前（每原子 1 列 × 2 原子 = 2 列），l=1 块 6 列必须精确 0。
@@ -261,3 +268,29 @@ def test_prepare_rejects_invalid_columns():
     with pytest.raises(ValueError):
         narrow.prepare_kb_from_pwproj(np.asarray(case.columns, dtype=np.int64))
     assert not narrow.kb_from_pwproj_ready
+
+
+def test_prepare_kb_rejects_species_rank_mismatch_at_allocate_time():
+    """MS-C1 失败时机门：forces 已备料且物种偏移总秩 != kb rank ⇒ prepare_kb 当场 ValueError。
+
+    旧实现静默退化为单块，错误延后到 ``push_kb_c_block`` 才炸；新实现失败提前且不动状态。
+    """
+    silicon, hydrogen = read_pair()
+    case = Case([silicon, hydrogen], [0, 0, 1],
+                [[0.0, 0.0, 0.0], [2.7, 2.7, 2.7], [1.3, -0.7, 2.1]],
+                [[0.0, 0.0, 0.0]])
+    context = case.context
+    assert int(context.kb_rank) == 13
+    assert int(context.kb_c_block_count) == 2
+    with pytest.raises(ValueError, match="不一致"):
+        context.prepare_kb(np.array([0], dtype=np.int32), 1)
+    # 失败路径不动既有状态：kb_rank / 逐物种块布局保持原样。
+    assert int(context.kb_rank) == 13
+    assert int(context.kb_c_block_count) == 2
+    assert np.asarray(context.kb_c_block(0)).shape == (8, 8)
+    assert np.asarray(context.kb_c_block(1)).shape == (5, 5)
+    # 匹配秩重入（多物种平铺 natom=1）不报错且保持逐物种块划分（内容清零）。
+    context.prepare_kb(np.array([0, 1, 0, 1, 0, 0, 1], dtype=np.int32), 1)
+    assert int(context.kb_c_block_count) == 2
+    assert np.asarray(context.kb_c_block(0)).shape == (8, 8)
+    assert np.asarray(context.kb_c_block(1)).shape == (5, 5)

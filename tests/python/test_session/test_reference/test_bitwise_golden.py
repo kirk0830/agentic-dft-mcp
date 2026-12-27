@@ -41,6 +41,23 @@ sic ``n_iterations`` 55 → 52、``energy`` -10.197659957285113 → -10.19765995
 ``entropy`` / ``n_electrons`` 不变。漂移为收敛门（``tol_energy`` 1e-8 / ``tol_drho`` 1e-8；
 sic 1e-10）内的停机点差（P 末 ulp 变化经 SCF 迭代放大，终态落点不同），容差级门
 （``test_oracle_match`` / MPI oracle ≤1e-8 / MCP e2e）全绿；对照表见任务卡 25e-3b 回传。
+- 2026-12-25（ADR-0083 D1/D10/D13 Davidson 收敛判据改残差双门＋首轮只接受残差 ~0；用户批准面
+＝本表 ≈21 钉值，卡 DB-C1-R2 S4）：判据是**故意**收敛行为变更（非 seam 回归）。旧「|Δε|-only」
+＋「首轮残差 < tolR=1e-5 即收敛」下参考环每代 warm-start 猜 1 轮 lazy 收敛（残差 ~8e-6），
+D13 后首轮只接受残差 ~0（精确本征基）⇒ 必须进迭代、精度由 |Δε| 门（1e-10）自第二轮驱动：
+``si_gamma`` ``n_iterations`` 18 → 22、``energy`` -9.052818906974403 → -9.05281889383874；
+``sic`` 54 → 53、``energy`` -10.197659957297047 → -10.197659957297535；两体系 5 个数组 sha256
+（``energy_history`` / ``drho_history`` / ``rho_grid`` / ``forces`` / ``evals``）随轨迹重录，
+``occupation`` 未变；``si_multik`` 全字段**逐位不变**（其 warm-start 首轮残差本已在 1e-12 以下）。
+- 2026-12-25（ADR-0083 D11 两 oracle 集成 QE ethr 自适应阈值调度；用户批准面＝本表 ≈21 钉值，
+  卡 DB-C3 S3）：reference_scf 每代由 ``dr2`` 经 ``get_davidson_conv_thr`` 调度 ``solve_warm``
+  的 ``|Δε|`` 门（首轮锚值 = ``energy_tolerance``，单调收紧，SCF 环下限
+  ``SCF_SCHEDULE_FLOOR = 5e-12`` Ha——避开冻结 Davidson 秩亏护栏并保 GPU 精度，见
+  ``adm.scf.schedule``），收敛行为**故意**变更（非 seam 回归）。``si_gamma`` 全字段**逐位不变**
+  （22 代、-9.05281889383874；C++ 暖启动旁路使末态不变）；``si_multik`` 19 → 17、``energy`` →
+  -9.684254443490982；``sic`` 53 代不变、``energy`` → -10.197659957220889。``si_multik``/``sic``
+  5 个数组 sha256（``energy_history`` / ``drho_history`` / ``rho_grid`` / ``forces`` /
+  ``evals``）随轨迹重录，``occupation`` 未变。
 """
 
 from __future__ import annotations
@@ -53,42 +70,42 @@ import pytest
 #: 三个体系的基线指纹：``n_iterations`` + 终态数组 sha256 + 精确标量。
 BASELINE = {
     "si_gamma": {
-        "n_iterations": 18,
-        "energy": -9.052818906974403,
-        "free_energy": -9.052818906974403,
+        "n_iterations": 22,
+        "energy": -9.05281889383874,
+        "free_energy": -9.05281889383874,
         "entropy": 0.0,
         "n_electrons": 8.0,
-        "energy_history": "455040288fb90b9d1a313d0834030f4c808c37fb6d10bb887bc3ebaa4c8e4513",
-        "drho_history": "143a94f2286db57a2eea2b165d097daee4009643cdace956ce832be094e59549",
-        "rho_grid": "fb4dd90b92826026df6b0e3e6749dcbb11fbc6d458f9538dd62cd95d13dc7ca6",
-        "forces": "94d4935b472de8f982d413268f706f7fc1596c0076ff0a34eea038932f40868c",
-        "evals": "ddf3c8ed550fa311ef3267d9dac4d27327a5e34d8fd282a396d814e702e50826",
+        "energy_history": "c55a5aac81602a6da8eeb158dfba751763f732b97b708a19123f91dee94eb39c",
+        "drho_history": "5d0f9f5ff142e5b9c8553cee9c18b2c30df5031e059ed0ab819d4d097aec48c5",
+        "rho_grid": "1512d6d3291db8582e7c9cecfb7b84049a962d69839cabe17d07e12b51547bf2",
+        "forces": "ff7705aa87b61e6a7f5bf6eca0033043189099b4b3e3707dc1f0a59fb59d838d",
+        "evals": "a037b3da8a7dc21a3008ea7305af514346e24677e55eaeaf8c369d7927761059",
         "occupation": "cd34cc32a2fbe9220600b249a3fe6562dc85f45cad9f1ddd32b535591fb78415",
     },
     "si_multik": {
-        "n_iterations": 19,
-        "energy": -9.684254184889193,
-        "free_energy": -9.684254184889193,
+        "n_iterations": 17,
+        "energy": -9.684254443490982,
+        "free_energy": -9.684254443490982,
         "entropy": 0.0,
         "n_electrons": 8.0,
-        "energy_history": "86ddf367b8a57281907ce86994f3f577051585c59b97ce9a48743275050b8574",
-        "drho_history": "b710e4060a587602a9fbd4980dd97e5b9c2d37fc93932e99d6abac1031da3789",
-        "rho_grid": "3d3f4009b8e607f9ef900d1cc4cb3c9153ff6ed2f7ed7aa6fb07ffb2501e6ac3",
-        "forces": "fb65be0cdc9dd66a49f53ac12333bc44a6c37351984c7e4b41d94fed4e2b8129",
-        "evals": "18a617ac68397bfb47699753a53b6df72cc484bc8954a231b0070f49a45e4db7",
+        "energy_history": "2a28aec32bc076ada8c61953e33adfd1e88d0cb23014dad027521e2e0ec8124d",
+        "drho_history": "10b7130ccbecf1b7bd1ffc4153dbc278a2b191b39c14114c69e739ecd024b23a",
+        "rho_grid": "d85eac07a6ec389d20ae5e65e98a2557ba3ec94833261a0c339d3d65cac45609",
+        "forces": "ffe6afcb3fbd4fefb0fbeb842e35c06ba22fad9cd2f0c4e71f7aae65b618f06c",
+        "evals": "eeac249693503b177160c7140b86c721295a4b603bd162a83bdeb86a33cfe9b4",
         "occupation": "b17f803f8827b5906e19d56acdf8cb58eb2ddf299ea73ae6b51b6a3df175c79b",
     },
     "sic": {
-        "n_iterations": 54,
-        "energy": -10.197659957297047,
-        "free_energy": -10.197659957297047,
+        "n_iterations": 53,
+        "energy": -10.197659957220889,
+        "free_energy": -10.197659957220889,
         "entropy": 0.0,
         "n_electrons": 8.0,
-        "energy_history": "8ecc1ab3054de0d973dc1397cbfca07ec5bda62a0b6d5f5189d4a418d2359804",
-        "drho_history": "0256f757b7a7488f14c4469b0ab65ba37ca8cb083afcf9920e5461c6607d6089",
-        "rho_grid": "1664b48db5a78e877faa1c050b3144eeca76f9d2ceff04bbb01bf5f64fbf14c6",
-        "forces": "c4025091de96447698c433c0aa2613ac4b1c842afd0b30e4a42202a68794da77",
-        "evals": "3038b5e2ed7d9559860ab8e827834c57955e154f047e6eb3f63a05b41a084ca9",
+        "energy_history": "0136575371be5af9c0238deb529cdfb4202aaa6e7a93d968280f98e65976147d",
+        "drho_history": "b64229c671cb52d748d1e8fe5759a97862e131b0e3fff3a67a7b6bce6ad9442b",
+        "rho_grid": "09b8fa83c3c66ab18c0f3806d20de16d377aea430c8db464797a87b3d409e7a8",
+        "forces": "e7deee5fc573e588cb96e0bb774dc694b2a2216ccb4bbd2f400ec5aaa1058776",
+        "evals": "586b05f76f5da41774eaa0b24b8df9358f63ef0c7df9cf60162b16131e4196d1",
         "occupation": "cd34cc32a2fbe9220600b249a3fe6562dc85f45cad9f1ddd32b535591fb78415",
     },
 }

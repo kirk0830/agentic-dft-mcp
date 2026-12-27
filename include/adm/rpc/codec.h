@@ -72,8 +72,8 @@
 //                         array species_index, f64 cutoff_rho
 //   CLEAN            req: （空）
 //   EIGENSOLVE       req: u32 ik, u32 nband, f64 tol, u32 max_iterations, u32 expansion,
-//                         u32 max_subspace
-//                    rep: array converged(bool), u64 niter
+//                         u32 max_subspace, f64 residual_tolerance
+//                    rep: array converged(bool), u64 niter, array residual_norms(float64)
 //   HPSI             req: u32 ik, optional_array psi, optional_array result      rep: 空
 //   RAYLEIGH_RITZ    req: u32 ik, u32 nband
 //                    rep: array evals, array evals_all, array evecs_all

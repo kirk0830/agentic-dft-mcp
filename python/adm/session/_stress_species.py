@@ -40,6 +40,7 @@ import numpy as np
 from adm.scf.potential import calc_structure_factor, calc_vloc
 from adm.scf.stress_analytic import StressAnalytic, calc_stress_nlcc_core_energy
 
+from ._nlcc_guard import _require_nlcc_stress_supported
 from ._stress import (
     _channel_occupations,
     _fill_ewald_staging,
@@ -47,7 +48,6 @@ from ._stress import (
     _radial_grids,
     _require_status,
     _stress_device_face,
-    _vxc_in_g,
     core_radial_tables,
     push_band_prefix,
     spin_xc_term,
@@ -60,11 +60,14 @@ __all__ = ["init_species_staging", "species_stress_terms"]
 
 # ------------------------------------------------------------------------------------- 守卫
 def _require_species_face(session) -> int:
-    """逐物种原语面是否存在（threads 轨有 ``stress_species_*``）；返回 ``nspecies``。"""
+    """逐物种原语面是否存在（三轨 threads / GPU / MPI 均自 18d 起有 ``stress_species_*``）；
+    返回 ``nspecies``。hasattr 守卫仅作协议外对象的防御兜底。
+    〔superseded by 18d，2026-12-23：旧「只实现 threads 轨 / GPU/MPI 归 wave-7 后续卡」已废。〕
+    """
     if not hasattr(session, "stress_species_kb_rank"):
         raise NotImplementedError(
-            "多物种解析应力的逐物种原语面只实现 threads 轨（stress_species_* + kappa 参数）；"
-            "GPU/MPI 轨的多物种应力归 wave-7 后续卡"
+            "当前后端缺逐物种原语面（无 stress_species_kb_rank 访问器）；"
+            "threads/GPU/MPI 三轨自 18d 起已交付，此为非三轨对象的防御兜底"
         )
     return int(session.stress_nspecies)
 
@@ -175,8 +178,9 @@ def _fill_species_tables(
         )
 
 
-def _fill_core_staging(session, pseudopotentials, rho_core_grid) -> None:
+def _fill_core_staging(session, pseudopotentials, rho_core_grid, front=None) -> None:
     """逐物种 NLCC 芯密度槽 + 共用 ``v_xc(G)``；无芯物种的槽留全 0（驱动层据此跳过）。"""
+    _require_nlcc_stress_supported(front, "init_stress_staging")
     if rho_core_grid is None:
         raise ValueError("use_nlcc=True 需要 caller-owned rho_core_grid（实空间 C-order 芯密度）")
     if not any(pseudopotential["nlcc"] is not None for pseudopotential in pseudopotentials):
@@ -189,11 +193,17 @@ def _fill_core_staging(session, pseudopotentials, rho_core_grid) -> None:
         )
     face = _stress_device_face(session)
     if face is None:
-        session.push_stress_vxc_g(_vxc_in_g(session, rho_core_grid))
+        from ._box_borrow import get_or_gather  # noqa: PLC0415
+
+        session.push_stress_vxc_g(
+            get_or_gather(
+                front if front is not None else session, "vxc", rho_core_grid=rho_core_grid
+            )
+        )
     else:
         # GPU 轨（25e-2d 能力分支）：v_xc(G) 在 device 上由驻留 rho_grid + 芯密度 cuFFT 得，
-        # 不经 host `_vxc_in_g`（零 host 铺回/FFT）。
-        face.fill_vxc_g(rho_core_grid)
+        # 不经 host FFT（零 host 铺回/FFT）。``front`` 传 run 级守卫状态槽（fill_vxc_g 入口判）。
+        face.fill_vxc_g(rho_core_grid, front=front)
 
 
 def init_species_staging(
@@ -205,6 +215,7 @@ def init_species_staging(
     *,
     use_nlcc: bool = False,
     rho_core_grid=None,
+    front=None,
 ) -> None:
     """多物种 stress staging（须先 ``allocate_stress(alpha, nspecies)``；内容全来自既有数值）。
 
@@ -231,14 +242,14 @@ def init_species_staging(
     _fill_ewald_staging(session, ewald)
     _fill_species_tables(session, pseudopotentials, index, points, g_cart)
     if use_nlcc:
-        _fill_core_staging(session, pseudopotentials, rho_core_grid)
+        _fill_core_staging(session, pseudopotentials, rho_core_grid, front=front)
 
 
 # -------------------------------------------------------------------------------- 三项求和
 def _local_energies(session, g_cart: np.ndarray, rho_g: np.ndarray) -> list[float]:
     """逐物种 ``E_loc,κ = Ω·Re⟨ρ(G), Ṽ_loc,κ(G)·S_κ(G)⟩``（含 ``G = 0`` 的 ``α_Z,κ``）。
 
-    与 ``run_scf`` 的 ``vloc`` 能量同一口径（同 :func:`adm.scf.potential.calc_vloc`、同一批驻留
+    与 ``run`` 的 ``vloc`` 能量同一口径（同 :func:`adm.scf.potential.calc_vloc`、同一批驻留
     行），故 ``Σ_κ E_loc,κ`` 逐位回到 ``energies["vloc"]``——这是"逐物种分解没错位"的判据。
 
     threads/MPI 轨唯一来源（C++ 核消费 host 标量）；GPU 轨（25e-2d 能力分支）在
@@ -349,7 +360,7 @@ def _species_k_terms(session, occupations, kweights, angular_by_species) -> tupl
 
 
 def _species_channel_k_terms(
-    session, stress_state, occupations, kweights, angular_by_species
+    session, stress_state, occupations, kweights, angular_by_species, nspin: int
 ) -> tuple[np.ndarray, np.ndarray]:
     """自旋（``nspin=2``）时 ①⑤ 的逐通道变体：每通道每 k 写回该通道本征矢后逐物种调核。
 
@@ -360,9 +371,9 @@ def _species_channel_k_terms(
     wfc_by_channel = stress_state.get("wfc")
     if wfc_by_channel is None:
         raise ValueError(
-            "nspin=2 的应力需要 stress_state['wfc']（[ispin][ik] 逐通道本征矢）"
+            f"nspin={int(nspin)} 的应力需要 stress_state['wfc']（[ispin][ik] 逐通道本征矢）"
         )
-    channels = _channel_occupations(occupations, 2)
+    channels = _channel_occupations(occupations, int(nspin))
     kinetic = np.zeros((3, 3))
     nonlocal_kb = np.zeros((3, 3))
     device = _stress_device_face(session) is not None
@@ -419,7 +430,7 @@ def species_stress_terms(
             给出即 ③ 走 :func:`spin_xc_term`、``nspin=2`` 的 ①⑤ 走逐通道变体。
 
     Raises
-        NotImplementedError: 后端没有逐物种原语面（GPU/MPI 轨）。
+        NotImplementedError: 当前后端缺逐物种原语面（协议外对象的防御兜底；三轨均已有面）。
         ValueError: 物种数与 ``allocate_stress`` 的逐物种槽数不符。
         RuntimeError: 任一内核返回非 OK。
     """
@@ -431,13 +442,18 @@ def species_stress_terms(
     else:
         g_cart = np.asarray(session.stress_g_cart(), dtype=np.float64).reshape(-1, 3)
         rho_g = np.asarray(session.rho_g(), dtype=np.complex128)
-    if stress_state is None:
+    if stress_state is None or int(stress_state.get("nspin", 1)) == 1:
         kinetic, nonlocal_kb = _species_k_terms(
             session, occupations, kweights, angular_by_species
         )
     else:
         kinetic, nonlocal_kb = _species_channel_k_terms(
-            session, stress_state, occupations, kweights, angular_by_species
+            session,
+            stress_state,
+            occupations,
+            kweights,
+            angular_by_species,
+            int(stress_state.get("nspin", 1)),
         )
     terms = _global_terms(session, energies, ewald)
     if stress_state is not None:

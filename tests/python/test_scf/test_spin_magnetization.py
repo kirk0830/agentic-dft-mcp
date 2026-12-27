@@ -2,14 +2,14 @@
 
 被测（**驱动层**：播种破对称 / 总密度+磁矩双 α 混合 / 磁矩残差并入收敛 / 开壳层占据）：
 
-- ``run_scf._setup``：``_magnetization_structure_factor``（加权结构因子 ``S_m = Σ_a e^{-iG·R_a}ζ_a``）、
+- ``driver._setup``：``_magnetization_structure_factor``（加权结构因子 ``S_m = Σ_a e^{-iG·R_a}ζ_a``）、
   ``_check_spin_seeding``（``|m_a| ≤ Z_κ(a)`` 逐原子上限）、``_check_occupied_bands`` /
   ``_calc_number_of_bands``（``nspin=2`` 解偶数约束、每通道 ``ceil(N_e/2)`` 带）。
-- ``run_scf._density``：``_split_density_by_magnetization``（``ρ_up = (ρ_total+m)/2``、
+- ``driver._density``：``_split_density_by_magnetization``（``ρ_up = (ρ_total+m)/2``、
   ``ρ_down = ρ_total − ρ_up``；``m = 0`` 逐位退化 ``_split_density_equally``）与
   ``_split_total_and_magnetization``（逆变换，混合两路的入口）。
-- ``run_scf._convergence``：``_calc_spin_drho``（磁矩残差并入收敛判据）。
-- ``run_scf.run_scf``：播种 / 双 α 混合 / H 真磁收敛门的端到端行为。
+- ``driver._convergence``：``_calc_spin_drho``（磁矩残差并入收敛判据）。
+- ``driver.run``：播种 / 双 α 混合 / H 真磁收敛门的端到端行为。
 
 期望值来源（**独立外部钉死**，不是实现自证）：
 
@@ -43,13 +43,13 @@ from adm.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
 from adm.scf import (  # noqa: E402
     EigensolverStrategy,
     libxc,
-    run_scf,
+    run,
 )
 from adm.scf.input import prepare_input  # noqa: E402
 from adm.scf.mixing import mix_rho  # noqa: E402
 from adm.scf.planewave import enumerate_planewaves  # noqa: E402
 from adm.scf.potential import calc_structure_factor  # noqa: E402
-from adm.scf.run_scf import (  # noqa: E402
+from adm.scf.driver import (  # noqa: E402
     _calc_drho,
     _calc_spin_drho,
     _mix_density,
@@ -57,7 +57,7 @@ from adm.scf.run_scf import (  # noqa: E402
     _split_density_equally,
     _split_total_and_magnetization,
 )
-from adm.scf.run_scf._setup import (  # noqa: E402  (新步骤函数未进包命名空间)
+from adm.scf.driver._setup import (  # noqa: E402  (新步骤函数未进包命名空间)
     _calc_number_of_bands,
     _check_occupied_bands,
     _check_spin_seeding,
@@ -74,7 +74,7 @@ try:
 except OSError:  # 依赖前缀缺失：端到端用例跳过，合成数组用例仍跑
     _HAS_LIBXC = False
 
-needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.9）")
+needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.15）")
 
 #: golden 小截断（稠密 ``eigh`` 廉价）：播种/退化类端到端用例在同一体系上都跑满 SCF。
 GOLDEN_CUTOFF_HARTREE = 3.0
@@ -328,11 +328,11 @@ def test_hydrogen_spin_scf_keeps_the_full_moment():
 
     # 播种后的前几步不允许坍缩（种子 1 → 迭代 3 仍 > 0.99）：磁矩是**自洽涌现**而非逐步衰减。
     for steps in (1, 3):
-        early = run_scf(data, max_iter=steps, smearing_sigma=H_SMEARING_SIGMA)
+        early = run(data, max_iter=steps, smearing_sigma=H_SMEARING_SIGMA)
         assert early["converged"] is False
         assert early["total_moment"] == pytest.approx(1.0, abs=1e-5), steps
 
-    result = run_scf(data, max_iter=200, smearing_sigma=H_SMEARING_SIGMA)
+    result = run(data, max_iter=200, smearing_sigma=H_SMEARING_SIGMA)
     assert result["converged"] is True
     assert result["total_moment"] == pytest.approx(1.0, abs=TOL_SEED_MOMENT)
     assert result["charge"] == pytest.approx(1.0, abs=1e-9)
@@ -354,10 +354,10 @@ def test_hydrogen_spin_scf_keeps_the_full_moment():
 def test_odd_electron_spin_scf_without_smearing_is_rejected_end_to_end():
     """``nspin=2`` + 奇电子 + ``σ = 0``：setup 边界拒绝并指向展宽（不静默少算电荷）。"""
     with pytest.raises(ValueError, match="smearing"):
-        run_scf(h_input(nspin=2, initial_magnetization=1.0), max_iter=2)
+        run(h_input(nspin=2, initial_magnetization=1.0), max_iter=2)
     # 越界播种同样在 setup 边界拒绝（|m_a| > Z_κ(a) = 1）。
     with pytest.raises(ValueError, match="Z_kappa"):
-        run_scf(h_input(nspin=2, initial_magnetization=2.0), max_iter=1,
+        run(h_input(nspin=2, initial_magnetization=2.0), max_iter=1,
                 smearing_sigma=H_SMEARING_SIGMA)
 
 
@@ -365,11 +365,15 @@ def test_odd_electron_spin_scf_without_smearing_is_rejected_end_to_end():
 @needs_libxc
 def test_seeded_nonmagnetic_system_relaxes_back_to_zero_moment(magnetization):
     """播种不钉假磁矩：非磁 Si 从破对称起点收敛回 ``moment ≈ 0``（物理极小）。"""
-    result = run_scf(
+    # 收紧收敛门（不改 moment 断言）：默认对称约化（磁群）下 1e-8 停机点 residual moment
+    # ~1.5e-6，1e-10 收敛到 ~1e-11（S1 实测），故仍钉 <1e-6「播种不钉假磁矩」。
+    result = run(
         si_input(nspin=2, initial_magnetization=magnetization, cutoff=GOLDEN_CUTOFF_HARTREE),
         max_iter=200,
         smearing_sigma=0.02,
         eigensolver=EigensolverStrategy.DENSE,
+        tol_drho=1e-10,
+        tol_energy=1e-10,
     )
     assert result["converged"] is True
     assert abs(result["total_moment"]) < 1e-6
@@ -381,11 +385,11 @@ def test_seeded_nonmagnetic_system_relaxes_back_to_zero_moment(magnetization):
 def test_explicit_zero_seed_is_bitwise_the_unseeded_zeta0_flow():
     """``initial_magnetization=[0, 0]`` 与省略播种**逐位**同一轨迹（ζ=0 退化硬门）。"""
     options = dict(max_iter=200, eigensolver=EigensolverStrategy.DENSE)
-    seeded = run_scf(
+    seeded = run(
         si_input(nspin=2, initial_magnetization=[0.0, 0.0], cutoff=GOLDEN_CUTOFF_HARTREE),
         **options,
     )
-    unseeded = run_scf(
+    unseeded = run(
         si_input(nspin=2, cutoff=GOLDEN_CUTOFF_HARTREE),
         **options,
     )

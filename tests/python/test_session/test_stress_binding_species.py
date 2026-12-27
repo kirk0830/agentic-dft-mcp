@@ -68,7 +68,13 @@ from adm.scf.stress_analytic import (
 )
 from adm.scf.stress_multispecies import species_tables_list
 from adm.session import Session, init_pwproj_tables, reference_scf
-from adm.session._layout import density_g_rows, density_rows, mesh_point_count, scatter_rows
+from adm.session._layout import (
+    density_g_rows,
+    density_rows,
+    gather_rows,
+    mesh_point_count,
+    scatter_rows,
+)
 from adm.session._reference import _angular_by_species, _flat_angular
 from adm.session._staging import _species_mapping
 from adm.session._stress import (
@@ -131,7 +137,7 @@ def _impl(session: Session):
 
 
 def _occupations(reference: dict) -> list[np.ndarray]:
-    """``reference["occupation"]``：单 k 是一维数组（``run_scf`` 契约），统一成 per-k list。"""
+    """``reference["occupation"]``：单 k 是一维数组（``run`` 契约），统一成 per-k list。"""
     items = reference["occupation"]
     if isinstance(items, np.ndarray) and items.ndim == 1:
         return [np.asarray(items, dtype=np.float64)]
@@ -186,8 +192,8 @@ def _core_density_grid(session: Session, bags, index, positions, volume) -> np.n
 
 def _vxc_rows(session: Session, core_grid: np.ndarray) -> np.ndarray:
     """纯 ``v_xc(G)``（密度行序）：``ρ_total = ρ_val + ρ_core`` 的 PZ 势一次 FFT（独立重算）。"""
-    valence = scatter_rows(
-        np.asarray(session.rho_grid()), density_rows(session), mesh_point_count(session)
+    valence = gather_rows(
+        np.asarray(session.rho_grid()), density_rows(session)
     )
     _, vxc_grid = calc_exc_vxc_lda_pz(valence + np.asarray(core_grid, dtype=np.float64))
     spectrum = np.asarray(fft_grid_to_g(vxc_grid, _grid_shape(session)), dtype=np.complex128)
@@ -201,8 +207,9 @@ def _reference_state(session, bags, ewald, occupations, kweights, case, vxc_g) -
         "cutoff": float(case["cutoff"]),
         "g_cart": stress_g_cart_rows(session),
         "rho_g": np.asarray(session.rho_g(), dtype=np.complex128).copy(),
-        "rho_grid": scatter_rows(
-            np.asarray(session.rho_grid()), density_rows(session), mesh_point_count(session)
+        "rho_grid": np.asarray(
+            gather_rows(np.asarray(session.rho_grid()), density_rows(session)),
+            dtype=np.float64,
         ),
         "positions": np.asarray(session.positions(), dtype=np.float64).reshape(-1, 3),
         "charges": np.asarray(session.charges(), dtype=np.float64).ravel(),
@@ -513,7 +520,10 @@ def test_kb_column_blocks_are_species_major() -> None:
             )
             for kappa, bag in enumerate(bags)
         ]
-        session.kb_p(0)[:] = np.hstack([projectors for projectors, _ in factors])
+        # 无公开 push_kb_p（kb_p 由驻留算 P 内核写）⇒ 夹具经 context 内部写句柄供数。
+        session._impl._context.kb_p(0, writeable=True)[:] = np.hstack(
+            [projectors for projectors, _ in factors]
+        )
         for kappa, (_, coupling) in enumerate(factors):
             impl._context.push_kb_c_block(kappa, np.asarray(coupling).reshape(-1))
         allocate_stress(session, float(_shape_ewald(positions, bags, index)["alpha"]))
@@ -605,11 +615,12 @@ def test_upf_tables_must_match_staging_slots() -> None:
 
 
 def test_backend_without_species_face_raises_not_implemented() -> None:
-    """GPU/MPI 轨没有逐物种原语面 ⇒ NotImplementedError（而不是莫名其妙的 TypeError）。"""
+    """协议外对象缺逐物种原语面 ⇒ NotImplementedError（防御兜底，而不是莫名其妙的 TypeError）。
+    〔superseded by 18d，2026-12-23：旧「GPU/MPI 轨没有逐物种原语面」已废（三轨均已有面）。〕"""
     positions, bags, index = _shape_case()
-    with pytest.raises(NotImplementedError, match="threads"):
+    with pytest.raises(NotImplementedError, match="stress_species_kb_rank"):
         init_species_staging(object(), bags, index, positions, {})
-    with pytest.raises(NotImplementedError, match="threads"):
+    with pytest.raises(NotImplementedError, match="stress_species_kb_rank"):
         species_stress_terms(object(), [np.zeros(1)], [1.0], {}, [np.zeros(2, np.int32)], ewald={})
 
 

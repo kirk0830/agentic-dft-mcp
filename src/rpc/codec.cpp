@@ -599,10 +599,56 @@ constexpr std::array<Kind, 2> PREPARE_EIGENSOLVE_REQUEST{Kind::U32, Kind::U32};
 constexpr std::array<Kind, 2> PREPARE_KB_REQUEST{Kind::ARRAY, Kind::U32};
 constexpr std::array<Kind, 6> PREPARE_FORCES_REQUEST{Kind::U32,   Kind::RAGGED, Kind::RAGGED,
                                                      Kind::ARRAY, Kind::ARRAY,  Kind::F64};
-constexpr std::array<Kind, 6> EIGENSOLVE_REQUEST{Kind::U32, Kind::U32, Kind::F64,
-                                                 Kind::U32, Kind::U32, Kind::U32};
-constexpr std::array<Kind, 2> EIGENSOLVE_REPLY{Kind::ARRAY, Kind::U64};
+constexpr std::array<Kind, 7> EIGENSOLVE_REQUEST{Kind::U32, Kind::U32, Kind::F64,
+                                                 Kind::U32, Kind::U32, Kind::U32, Kind::F64};
+constexpr std::array<Kind, 3> EIGENSOLVE_REPLY{Kind::ARRAY, Kind::U64, Kind::ARRAY};
 constexpr std::array<Kind, 3> HPSI_REQUEST{Kind::U32, Kind::OPTIONAL_ARRAY, Kind::OPTIONAL_ARRAY};
+//: wave-39/W2-B：盒 Hψ 与盒 eigensolve（纯追加，wire 不 bump RPC_VERSION）。
+constexpr std::array<Kind, 6> BOX_HPSI_REQUEST{Kind::U32, Kind::OPTIONAL_ARRAY, Kind::U32,
+                                               Kind::ARRAY, Kind::ARRAY, Kind::ARRAY};
+constexpr std::array<Kind, 11> BOX_EIGENSOLVE_REQUEST{Kind::U32, Kind::U32, Kind::F64, Kind::U32,
+                                                      Kind::U32, Kind::U32, Kind::F64, Kind::U32,
+                                                      Kind::ARRAY, Kind::ARRAY, Kind::ARRAY};
+//: wave-39/W3-B1：H_box 属主域 10 槽统计（reset_flag u32 → int64 ARRAY[10]）。
+constexpr std::array<Kind, 1> BOX_DOMAIN_STATS_REQUEST{Kind::U32};
+constexpr std::array<Kind, 1> BOX_DOMAIN_STATS_REPLY{Kind::ARRAY};
+//: wave-39/W3-C：盒能量 server 标量归约（尾部纯追加 n_rows u32 + temp_wfc_rows OPTIONAL_ARRAY）。
+constexpr std::array<Kind, 8> BOX_ENERGY_REQUEST{
+    Kind::U32, Kind::U32, Kind::ARRAY, Kind::ARRAY, Kind::ARRAY, Kind::ARRAY, Kind::U32,
+    Kind::OPTIONAL_ARRAY};
+constexpr std::array<Kind, 1> BOX_ENERGY_REPLY{Kind::ARRAY};
+//: wave-39/W4-2（ADR-0085 D4）：盒自洽力 server 计算（尾部纯追加 n_rows + temp_wfc_rows）。
+constexpr std::array<Kind, 9> BOX_FORCES_REQUEST{
+    Kind::U32, Kind::U32, Kind::ARRAY, Kind::ARRAY, Kind::ARRAY, Kind::ARRAY, Kind::F64,
+    Kind::U32, Kind::OPTIONAL_ARRAY};
+constexpr std::array<Kind, 1> BOX_FORCES_REPLY{Kind::ARRAY};
+//: wave-39/W5（ADR-0085 D5）：盒应力三成分（尾部纯追加 n_rows + temp_wfc_rows）。
+constexpr std::array<Kind, 8> BOX_STRESS_REQUEST{
+    Kind::U32, Kind::U32, Kind::ARRAY, Kind::ARRAY, Kind::ARRAY, Kind::ARRAY, Kind::U32,
+    Kind::OPTIONAL_ARRAY};
+constexpr std::array<Kind, 1> BOX_STRESS_REPLY{Kind::ARRAY};
+//: wave-39/W6-3a：G-C 通用二次型收缩（replicated 全量输入）与 G-D 通用形式因子力/能。
+constexpr std::array<Kind, 10> QUADRATIC_CONTRACT_REQUEST{
+    Kind::U32, Kind::U32, Kind::U32, Kind::F64, Kind::ARRAY,
+    Kind::ARRAY, Kind::ARRAY, Kind::ARRAY, Kind::ARRAY, Kind::ARRAY};
+constexpr std::array<Kind, 1> QUADRATIC_CONTRACT_REPLY{Kind::ARRAY};
+constexpr std::array<Kind, 7> FIELD_FORM_FACTOR_REQUEST{
+    Kind::U32, Kind::F64, Kind::F64, Kind::ARRAY,
+    Kind::ARRAY, Kind::ARRAY, Kind::OPTIONAL_ARRAY};
+constexpr std::array<Kind, 1> FIELD_FORM_FACTOR_REPLY{Kind::ARRAY};
+//: wave-39/W6-3b（ADR-0085 A3.3 G-A / G-B）：通用点集紧凑 stencil 与径向基表。
+constexpr std::array<Kind, 3> POINT_STENCIL_STORE_REQUEST{Kind::U32, Kind::ARRAY, Kind::ARRAY};
+constexpr std::array<Kind, 1> POINT_STENCIL_STORE_REPLY{Kind::U64};
+constexpr std::array<Kind, 4> POINT_STENCIL_GATHER_REQUEST{
+    Kind::U64, Kind::U32, Kind::U32, Kind::ARRAY};
+constexpr std::array<Kind, 1> POINT_STENCIL_GATHER_REPLY{Kind::ARRAY};
+constexpr std::array<Kind, 5> POINT_STENCIL_SCATTER_REQUEST{
+    Kind::U64, Kind::U32, Kind::U32, Kind::F64, Kind::ARRAY};
+constexpr std::array<Kind, 1> POINT_STENCIL_SCATTER_REPLY{Kind::ARRAY};
+constexpr std::array<Kind, 9> RADIAL_BASIS_TABLE_REQUEST{
+    Kind::U32, Kind::U32, Kind::U32, Kind::ARRAY, Kind::ARRAY, Kind::ARRAY, Kind::F64,
+    Kind::ARRAY, Kind::ARRAY};
+constexpr std::array<Kind, 1> RADIAL_BASIS_TABLE_REPLY{Kind::ARRAY};
 constexpr std::array<Kind, 2> RAYLEIGH_RITZ_REQUEST{Kind::U32, Kind::U32};
 constexpr std::array<Kind, 3> RAYLEIGH_RITZ_REPLY{Kind::ARRAY, Kind::ARRAY, Kind::ARRAY};
 constexpr std::array<Kind, 1> ACCEPT_WFC_REQUEST{Kind::U32};
@@ -618,7 +664,65 @@ constexpr std::array<Kind, 2> PREPARE_STRESS_REQUEST{Kind::F64, Kind::U32};
 constexpr std::array<Kind, 4> PREPARE_PWPROJ_REQUEST{Kind::U32, Kind::RAGGED, Kind::RAGGED,
                                                      Kind::RAGGED};
 constexpr std::array<Kind, 1> PREPARE_KB_PWPROJ_REQUEST{Kind::ARRAY};
+//: wave-18/B1：mask 径向表备料 `[nspecies u32, ragged mask_sizes]`（每项 1 元素 int32）。
+constexpr std::array<Kind, 2> PREPARE_MASK_RADIAL_REQUEST{Kind::U32, Kind::RAGGED};
+//: wave-21/E3：小盒几何槽备料；wave-22/B5-del 缩 schema 为 `[nbox u32, box_grid_offsets int64
+//: array]`（盒自有格点 prod(n_a) 前缀和；旧全局子集几何的 offsets/nimage 两槽随四场退役删去；
+//: 不 bump `RPC_VERSION`）。
+constexpr std::array<Kind, 2> PREPARE_BOXES_REQUEST{Kind::U32, Kind::ARRAY};
+//: wave-21/E4：球格点求积表备料 `[points f64 array, weights f64 array]`（互守 SETUP）。
+constexpr std::array<Kind, 2> PREPARE_BOX_SPHERICAL_REQUEST{Kind::ARRAY, Kind::ARRAY};
+//: wave-22/B2a（ADR-0056 §11 / ADR-0064 D6.5）：S1/S2 盒缓存表备料
+//: `[box_species int32 array, rc_by_species f64 array, spherical_offsets int64 array,
+//:   mask_nodes f64 ragged, mask_values f64 ragged, s1_key u64, s2_key u64, eta f64,
+//:   beta_support_radii f64 array]`；回复 = 两个 u64
+//: 计量（S1 样条构造计数，S2 表重建计数）。wire 纯追加、不 bump `RPC_VERSION`。
+//: wave-38/RS-C1a：尾部追加 `beta_support_radii`（逐通道 r_0 = UPF PP_BETA cutoff_radius）。
+//: ADR-0085 D4/D8：尾部再追加 `box_points` f64 array（(Σnb,3) 固定盒点）+ `box_refine`
+//: u64（显式公度加密整数 s）+ `box_anchor_centers` f64 array（(nbox,3) 球固定锚中心）。
+constexpr std::array<Kind, 12> PREPARE_BOX_CACHE_REQUEST{
+    Kind::ARRAY, Kind::ARRAY, Kind::ARRAY, Kind::RAGGED, Kind::RAGGED,
+    Kind::U64,   Kind::U64,   Kind::F64,   Kind::ARRAY,  Kind::ARRAY,
+    Kind::U64,   Kind::ARRAY};
+constexpr std::array<Kind, 2> PREPARE_BOX_CACHE_REPLY{Kind::U64, Kind::U64};
+//: wave-22/B2b（ADR-0064 D6.4/D6.5）：vloc_lr_g 构建 `[key u64]` → `[build_count u64]`；
+//: psinkr 惰性 ensure `[ik u32, iband u32, wfc_version u64]` → `[ifft_count u64]`。
+//: wire 纯追加、不 bump `RPC_VERSION`。
+constexpr std::array<Kind, 1> PREPARE_VLOC_LR_REQUEST{Kind::U64};
+constexpr std::array<Kind, 1> PREPARE_VLOC_LR_REPLY{Kind::U64};
+//: wave-22/B3（ADR-0064 D6.3/D6.5）：盒局域 FFT / NUFFT 句柄备料。
+//: BOX_FFT `[key u64]` → `[plan_build_count u64, plan_bytes u64]`；
+//: BOX_SPECTRAL `[kernel_width u32, key u64]` → `[window_build_count u64, window_bytes u64,
+//: plan_bytes u64, padded_shapes int64 (nbox,3) ARRAY]`。wire 纯追加、不 bump `RPC_VERSION`。
+constexpr std::array<Kind, 1> PREPARE_BOX_FFT_REQUEST{Kind::U64};
+constexpr std::array<Kind, 2> PREPARE_BOX_FFT_REPLY{Kind::U64, Kind::U64};
+constexpr std::array<Kind, 2> PREPARE_BOX_SPECTRAL_REQUEST{Kind::U32, Kind::U64};
+constexpr std::array<Kind, 4> PREPARE_BOX_SPECTRAL_REPLY{Kind::U64, Kind::U64, Kind::U64,
+                                                         Kind::ARRAY};
+constexpr std::array<Kind, 3> PSINKR_REQUEST{Kind::U32, Kind::U32, Kind::U64};
+constexpr std::array<Kind, 1> PSINKR_REPLY{Kind::U64};
+//: wave-22/B6a-1a（ADR-0064 D6.5）：盒→rank 划分计划下推
+//: `[nrank u32, nbox u32, positions_key u64, declaration_key u64, owned_ranges int64 array,
+//:   route int64 array]` → `[build_count u64]`。wire 纯追加、不 bump `RPC_VERSION`。
+constexpr std::array<Kind, 6> PREPARE_BOX_RANK_REQUEST{Kind::U32,   Kind::U32,   Kind::U64,
+                                                       Kind::U64,   Kind::ARRAY, Kind::ARRAY};
+constexpr std::array<Kind, 1> PREPARE_BOX_RANK_REPLY{Kind::U64};
+//: wave-18/B1：slab ↔ 小盒交换。两边共享计划字段 `[box_offsets i64, point_owner i32,
+//: point_offset i64]`（全局表，逐 rank 同字节）：slab→box 追加 explicit slab 数组，回复逐盒
+//: ragged；box→slab 追加逐盒 ragged 场值，回复单个全局 slab 数组。
+constexpr std::array<Kind, 4> SLAB_TO_BOX_REQUEST{Kind::ARRAY, Kind::ARRAY, Kind::ARRAY,
+                                                  Kind::ARRAY};
+constexpr std::array<Kind, 1> SLAB_TO_BOX_REPLY{Kind::RAGGED};
+constexpr std::array<Kind, 4> BOX_TO_SLAB_REQUEST{Kind::ARRAY, Kind::ARRAY, Kind::ARRAY,
+                                                  Kind::RAGGED};
+constexpr std::array<Kind, 1> BOX_TO_SLAB_REPLY{Kind::ARRAY};
 constexpr std::array<Kind, 1> KB_FROM_PWPROJ_REQUEST{Kind::U32};
+//: wave-21/W5（ADR-0063 D1/D2）：小盒策略 act 的四个 server 核。请求只带 batch 系数（ψ 规模
+//: 合法小搬运）与 species_index（O(natom) int32）；回复一个 complex128 ARRAY（叶子结果）。
+constexpr std::array<Kind, 2> BOX_VLOC_SR_REQUEST{Kind::U32, Kind::ARRAY};
+constexpr std::array<Kind, 1> BOX_VLOC_LR_REQUEST{Kind::U32};
+constexpr std::array<Kind, 3> BOX_KB_REQUEST{Kind::U32, Kind::ARRAY, Kind::ARRAY};
+constexpr std::array<Kind, 1> BOX_ACT_REPLY{Kind::ARRAY};
 //: 应力七分项：逐 k 两项带 occupation（+非局域的角动量/becp/物种序号），全局五项只带能量标量。
 //: 18d（多物种）：④局域/⑦NLCC 与⑤非局域是逐物种项 ⇒ 追加 `kappa`；①②③⑥ 只依赖总密度/逐原子
 //: 电荷，payload 不变（单物种位形逐字节同旧帧）。
@@ -670,6 +774,18 @@ constexpr Schema SCHEMAS[] = {
     {OP_CLEAN, NO_FIELDS, NO_FIELDS},
     {OP_EIGENSOLVE, EIGENSOLVE_REQUEST, EIGENSOLVE_REPLY},
     {OP_HPSI, HPSI_REQUEST, NO_FIELDS},
+    {OP_BOX_HPSI, BOX_HPSI_REQUEST, NO_FIELDS},
+    {OP_BOX_EIGENSOLVE, BOX_EIGENSOLVE_REQUEST, EIGENSOLVE_REPLY},
+    {OP_BOX_DOMAIN_STATS, BOX_DOMAIN_STATS_REQUEST, BOX_DOMAIN_STATS_REPLY},
+    {OP_BOX_ENERGY, BOX_ENERGY_REQUEST, BOX_ENERGY_REPLY},
+    {OP_BOX_FORCES, BOX_FORCES_REQUEST, BOX_FORCES_REPLY},
+    {OP_BOX_STRESS, BOX_STRESS_REQUEST, BOX_STRESS_REPLY},
+    {OP_QUADRATIC_CONTRACT, QUADRATIC_CONTRACT_REQUEST, QUADRATIC_CONTRACT_REPLY},
+    {OP_FIELD_FORM_FACTOR, FIELD_FORM_FACTOR_REQUEST, FIELD_FORM_FACTOR_REPLY},
+    {OP_POINT_STENCIL_STORE, POINT_STENCIL_STORE_REQUEST, POINT_STENCIL_STORE_REPLY},
+    {OP_POINT_STENCIL_GATHER, POINT_STENCIL_GATHER_REQUEST, POINT_STENCIL_GATHER_REPLY},
+    {OP_POINT_STENCIL_SCATTER, POINT_STENCIL_SCATTER_REQUEST, POINT_STENCIL_SCATTER_REPLY},
+    {OP_RADIAL_BASIS_TABLE, RADIAL_BASIS_TABLE_REQUEST, RADIAL_BASIS_TABLE_REPLY},
     {OP_RAYLEIGH_RITZ, RAYLEIGH_RITZ_REQUEST, RAYLEIGH_RITZ_REPLY},
     {OP_ACCEPT_WFC, ACCEPT_WFC_REQUEST, NO_FIELDS},
     {OP_RHO_FROM_WFC, RHO_FROM_WFC_REQUEST, NO_FIELDS},
@@ -680,6 +796,17 @@ constexpr Schema SCHEMAS[] = {
     {OP_PREPARE_STRESS, PREPARE_STRESS_REQUEST, NO_FIELDS},
     {OP_PREPARE_PWPROJ, PREPARE_PWPROJ_REQUEST, NO_FIELDS},
     {OP_PREPARE_KB_PWPROJ, PREPARE_KB_PWPROJ_REQUEST, NO_FIELDS},
+    {OP_PREPARE_MASK_RADIAL, PREPARE_MASK_RADIAL_REQUEST, NO_FIELDS},
+    {OP_PREPARE_BOXES, PREPARE_BOXES_REQUEST, NO_FIELDS},
+    {OP_PREPARE_BOX_SPHERICAL, PREPARE_BOX_SPHERICAL_REQUEST, NO_FIELDS},
+    {OP_PREPARE_BOX_CACHE, PREPARE_BOX_CACHE_REQUEST, PREPARE_BOX_CACHE_REPLY},
+    {OP_PREPARE_VLOC_LR, PREPARE_VLOC_LR_REQUEST, PREPARE_VLOC_LR_REPLY},
+    {OP_PREPARE_BOX_FFT, PREPARE_BOX_FFT_REQUEST, PREPARE_BOX_FFT_REPLY},
+    {OP_PREPARE_BOX_SPECTRAL, PREPARE_BOX_SPECTRAL_REQUEST, PREPARE_BOX_SPECTRAL_REPLY},
+    {OP_PREPARE_BOX_RANK, PREPARE_BOX_RANK_REQUEST, PREPARE_BOX_RANK_REPLY},
+    {OP_PSINKR, PSINKR_REQUEST, PSINKR_REPLY},
+    {OP_EXCHANGE_SLAB_TO_BOX, SLAB_TO_BOX_REQUEST, SLAB_TO_BOX_REPLY},
+    {OP_EXCHANGE_BOX_TO_SLAB, BOX_TO_SLAB_REQUEST, BOX_TO_SLAB_REPLY},
     {OP_STRESS_KINETIC, STRESS_KINETIC_REQUEST, STRESS_REPLY},
     {OP_STRESS_NONLOCAL, STRESS_NONLOCAL_REQUEST, STRESS_REPLY},
     {OP_STRESS_HARTREE, STRESS_ENERGY_REQUEST, STRESS_REPLY},
@@ -691,6 +818,10 @@ constexpr Schema SCHEMAS[] = {
     {OP_STRESS_GGA_FLUX, STRESS_GGA_FLUX_REQUEST, STRESS_REPLY},
     {OP_STRESS_FLUX_SPIN, STRESS_FLUX_SPIN_REQUEST, STRESS_REPLY},
     {OP_KB_FROM_PWPROJ, KB_FROM_PWPROJ_REQUEST, NO_FIELDS},
+    {OP_BOX_VLOC_SR, BOX_VLOC_SR_REQUEST, BOX_ACT_REPLY},
+    {OP_BOX_VLOC_LR, BOX_VLOC_LR_REQUEST, BOX_ACT_REPLY},
+    {OP_BOX_KB_UNIFORM, BOX_KB_REQUEST, BOX_ACT_REPLY},
+    {OP_BOX_KB_SPHERICAL, BOX_KB_REQUEST, BOX_ACT_REPLY},
     {OP_EXEC_SEQUENCE, EXEC_SEQUENCE_REQUEST, EXEC_SEQUENCE_REPLY},
     {OP_FETCH_METADATA, NO_FIELDS, FETCH_METADATA_REPLY},
     {OP_FETCH_FIELD, FETCH_FIELD_REQUEST, FETCH_FIELD_REPLY},
@@ -835,17 +966,15 @@ std::vector<std::uint8_t> encode_reply(std::uint32_t request_op, std::uint32_t s
     const Schema& schema = require_schema(request_op);
     std::vector<std::uint8_t> output;
     Encoder encoder(output);
-    if (status != 0) {
-        if (!fields.empty()) {
-            reject("status != 0 的回复不得带结果字段");
-        }
+    if (status != 0 && fields.empty()) {
+        // 语义拒绝/错误：`[status][message]`（核结果态另有结果字段，不走这一支）。
         encoder.packer.pack_array(2);
         encoder.packer.pack(status);
         write_text_block(encoder, message);
         return output;
     }
     if (!message.empty()) {
-        reject("status == 0 的回复不得带 message");
+        reject("status == 0 或带结果字段的回复不得带 message");
     }
     encoder.packer.pack_array(static_cast<std::uint32_t>(schema.reply.size() + 1));
     encoder.packer.pack(status);
@@ -868,16 +997,16 @@ std::vector<FieldValue> decode_reply(std::uint32_t request_op,
     status = static_cast<std::uint32_t>(
         read_unsigned(root.via.array.ptr[0], 0xFFFFFFFFu, "回复 status"));
     message.clear();
-    if (status != 0) {
-        if (root.via.array.size != 2) {
-            reject("status != 0 的回复必须是 [status][message] 两元素");
-        }
+    const std::uint32_t width = static_cast<std::uint32_t>(root.via.array.size);
+    if (status != 0 && width == 2 &&
+        root.via.array.ptr[1].type == msgpack::type::STR) {
+        // 错误/拒绝回复：`[status][message]`（无结果字段）。
         message = object_string(root.via.array.ptr[1], "回复 message");
         return {};
     }
-    if (root.via.array.size != schema.reply.size() + 1) {
+    if (width != schema.reply.size() + 1) {
         reject("回复元素数不符：schema " + std::to_string(schema.reply.size()) +
-               " + status，收到 " + std::to_string(root.via.array.size));
+               " + status，收到 " + std::to_string(width));
     }
     std::vector<FieldValue> fields;
     fields.reserve(schema.reply.size());

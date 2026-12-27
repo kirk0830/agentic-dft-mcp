@@ -86,7 +86,7 @@ def _resident_g_cart(session: Session) -> np.ndarray:
 
 
 def _occupations(reference: dict) -> list[np.ndarray]:
-    """``reference["occupation"]``：单 k 是一维数组（``run_scf`` 契约），统一成 per-k list。"""
+    """``reference["occupation"]``：单 k 是一维数组（``run`` 契约），统一成 per-k list。"""
     items = reference["occupation"]
     if isinstance(items, np.ndarray) and items.ndim == 1:
         return [np.asarray(items, dtype=np.float64)]
@@ -452,8 +452,7 @@ def test_reallocate_stress_resets_staging_tables() -> None:
     impl = _impl(session)
     try:
         impl.allocate_stress(0.2)
-        view = impl.stress_g_cart()
-        view[:] = 1.0
+        impl.push_stress_g_cart(np.ones_like(np.asarray(impl.stress_g_cart())))
         assert np.all(np.asarray(impl.stress_g_cart()) == 1.0)
         impl.allocate_stress(0.2)
         assert not np.any(np.asarray(impl.stress_g_cart()))

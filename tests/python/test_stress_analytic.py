@@ -555,7 +555,7 @@ def test_state_adapter_spin_needs_captured_wavefunctions():
 
     范围门从 wave-7/18a 的「单物种」、wave-7/18e 的「``nspin=1``」逐次收窄后已全部拆除：
     自旋/GGA 的取数面不在驻留视图上（``reference_scf`` 仍限 ``nspin=1`` / ``lda_pz``），
-    故适配器转调 :func:`adm.scf.stress_run_scf.stress_state_from_result`，并在缺
+    故适配器转调 :func:`adm.scf.stress_run.stress_state_from_result`，并在缺
     ``wavefunctions`` 时给出指路报错。正向覆盖见 ``tests/python/test_stress_spin_gga.py``。
     """
     with pytest.raises(ValueError, match="wavefunctions"):
@@ -608,7 +608,7 @@ def closed_loop():
     finite_difference = calc_stress(
         cell, positions, list(config["atoms"]["symbols"]), [1, 1, 1], CUTOFF_HARTREE,
         "lda_pz", str(PP_PATH), strain_step=STRAIN_STEP,
-        scf_options=dict(TIGHT_SCF, use_nlcc=False),
+        scf_options=dict(TIGHT_SCF, use_nlcc=False, use_symmetry=False),
     )
     return analytic, np.asarray(finite_difference, dtype=np.float64)
 
@@ -648,7 +648,7 @@ def test_closed_loop_respects_cubic_symmetry_and_pressure_sign(closed_loop):
 def test_validation_harness_unlocked_and_self_describing():
     """``validate_stress_fd`` 不再抛 NotImplementedError：自描述结果 + 直接 pass。"""
     result = validate_stress_fd(
-        _diamond_config(), step_strain=STRAIN_STEP, scf_kwargs=dict(TIGHT_SCF),
+        _diamond_config(), step_strain=STRAIN_STEP, scf_kwargs={**TIGHT_SCF, "use_symmetry": False},
         components=(0, 1, 2),
     )
     assert result.passed, f"max|analytic-fd| = {result.max_abs_deviation_hartree_per_bohr3:.3e}"

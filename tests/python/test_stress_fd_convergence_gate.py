@@ -33,6 +33,11 @@ import adm  # noqa: E402
 from adm.scf import libxc  # noqa: E402
 from adm.validation import _stress_finite_difference as harness  # noqa: E402
 from adm.validation import validate_stress_fd  # noqa: E402
+from adm.validation._scf_defaults import (  # noqa: E402
+    DEFAULT_SCF_KWARGS,
+    NSPIN2_PBE_TOL_DRHO_FLOOR,
+    default_scf_kwargs,
+)
 
 #: ``validate_stress_fd`` 内部起 ``Session``，缺扩展时 ``ThreadsSession`` 构造即抛 ImportError
 #: （python-pure CI 层不构建 C++）⇒ 整文件挂模块级 skip（同 ``gpu_cases`` 的 ``adm._core`` 探针口径）。
@@ -49,15 +54,17 @@ try:
 except OSError:  # 依赖前缀缺失：端到端用例跳过
     _HAS_LIBXC = False
 
-needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.9）")
+needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.15）")
 
 DATA_DIR = REPO_ROOT / "tests" / "data"
 PP_PATH = DATA_DIR / "Si.pz-n-nc.UPF"
+PBE_PP_PATH = DATA_DIR / "Si_ONCV_PBE-1.0.upf"
 
 LATTICE_ANGSTROM = 5.43
 CUTOFF_HARTREE = 20.0
 STRAIN_STEP = 1e-3
-TIGHT_SCF = {"max_iter": 200, "tol_drho": 1e-11, "tol_energy": 1e-11}
+#: validate_stress_fd 只支持显式 use_symmetry=False（参考环全 MP 网格 k 序；wave-26 S1 翻转默认后）。
+TIGHT_SCF = {"max_iter": 200, "tol_drho": 1e-11, "tol_energy": 1e-11, "use_symmetry": False}
 #: 21a 根因实验的紧 SCF 口径（``σ`` 由各用例给；``use_symmetry=False`` 才能按 k 序捕获波函数）。
 ZETA0_SCF = {"max_iter": 300, "tol_drho": 1e-11, "tol_energy": 1e-11,
              "use_nlcc": False, "use_symmetry": False}
@@ -103,6 +110,62 @@ def _fake_sampler(values, converged):
 
 
 # ------------------------------------------------------------- 两态区分（替身 SCF，快）
+def test_validate_stress_fd_rejects_missing_use_symmetry():
+    """守卫读 ``run`` 真实默认（wave-26 S1 起 True）：缺 ``use_symmetry=False`` 显式旗标即拒绝。
+
+    参考环（reference_scf）只有全 MP 网格路径，FD 腿（run）默认已走 ir-k；不显式关会让两条腿
+    不同 k 集（静默错配）。守卫在任何 SCF 之前报 ValueError。
+    """
+    with pytest.raises(ValueError, match="use_symmetry"):
+        validate_stress_fd(
+            _diamond_config(), step_strain=STRAIN_STEP, components=(0,)
+        )
+
+
+def test_default_tol_drho_noise_floor_only_for_nspin2_pbe(monkeypatch):
+    """F2 产品契约（ADR-0082 D13/D9）：默认 ``tol_drho`` 仅 nspin2×pbe 放到噪声地板 1e-8。
+
+    地板根因 = libxc 7.2.1 ``GGA_C_PBE`` 在 ζ=0 给上下通道 ≤1 ulp 不对称 ⇒ 磁化通道残差地板
+    ~2.5e-9（``tol_drho=1e-11`` 在该组合下不可达）。其他 ``(nspin, xc)`` 组合保持 1e-11，
+    ``tol_energy`` 不变，调用方显式 ``scf_kwargs`` 仍逐键覆盖默认。
+    """
+    assert DEFAULT_SCF_KWARGS["tol_drho"] == 1e-11
+    assert NSPIN2_PBE_TOL_DRHO_FLOOR == 1e-8
+    for nspin, xc in ((1, "lda_pz"), (1, "pbe"), (2, "lda_pz")):
+        assert default_scf_kwargs(nspin, xc)["tol_drho"] == 1e-11
+    resolved = default_scf_kwargs(2, "pbe")
+    assert resolved["tol_drho"] == NSPIN2_PBE_TOL_DRHO_FLOOR
+    assert resolved["tol_energy"] == DEFAULT_SCF_KWARGS["tol_energy"]
+
+    # 接线：validate_stress_fd 确实把该解析结果喂给 SCF 关键字（替身采样器回传 options）。
+    captured: dict = {}
+
+    def sampler(config, geometry, index, step, options, energy_key):
+        captured.clear()
+        captured.update(options)
+        return 0.0, {"converged": True, "legs": [_leg(+1.0, True), _leg(-1.0, True)],
+                     "n_iterations": [1, 1], "energy_residual": 1e-13}
+
+    monkeypatch.setattr(harness, "_sample_component", sampler)
+    config = _diamond_config(nspin=2)
+    config["xc"] = "pbe"
+    config["pp_path"] = str(PBE_PP_PATH)
+    result = validate_stress_fd(
+        config, step_strain=STRAIN_STEP,
+        scf_kwargs={"max_iter": 1, "use_symmetry": False}, components=(0,),
+    )
+    assert captured["tol_drho"] == NSPIN2_PBE_TOL_DRHO_FLOOR
+    metadata = result.to_metadata()
+    assert metadata["verification"]["scf_convergence"]["tol_drho"] == (
+        NSPIN2_PBE_TOL_DRHO_FLOOR)
+    # 显式 scf_kwargs 覆盖默认（给什么用什么，地板不是强制的）。
+    validate_stress_fd(
+        config, step_strain=STRAIN_STEP,
+        scf_kwargs={"max_iter": 1, "use_symmetry": False, "tol_drho": 1e-10}, components=(0,),
+    )
+    assert captured["tol_drho"] == 1e-10
+
+
 def test_leg_not_converged_invalidates_component_and_skips_worst(monkeypatch):
     """不收敛腿 ⇒ 该分量 FD=None、status=leg_not_converged，且**不入** worst 统计。
 

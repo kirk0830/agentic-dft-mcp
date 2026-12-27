@@ -65,7 +65,11 @@ from mcp_server_cases import (  # noqa: E402
 pytestmark = pytest.mark.usefixtures("enable_all_groups")
 
 #: 紧 SCF 口径（与 FD harness 的 ``DEFAULT_SCF_KWARGS`` 同一数字）：差分把能量残差放大 ``1/(2h)``。
-TIGHT_SCF = {"max_iter": 200, "tol_drho": 1e-11, "tol_energy": 1e-11}
+TIGHT_SCF = {
+    "max_iter": 200, "tol_drho": 1e-11, "tol_energy": 1e-11,
+    # validate_stress_fd 只支持显式 use_symmetry=False（S1 翻转后 driver 默认 True）。
+    "use_symmetry": False,
+}
 #: 解析 vs FD 的容差（Hartree/Bohr³；ADR-0042 D7 + harness 缺省）。
 FD_TOL = 1e-3
 #: 解析-解析（生产 ``calc_stress`` vs harness 解析腿）判据 = ``ALIGNED_TOL + ALIGNED_RTOL·scale``

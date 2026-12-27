@@ -46,9 +46,23 @@ import numpy as np
 
 from adm.rpc import codec, ops
 
+from .._box_cache import BoxCacheOps
+from .._box_coupling import BoxCouplingOps
+from .._box_fft import BoxFftOps
+from .._box_spectral import BoxSpectralOps
+from .._boxes import BoxOps, bump_positions_version, reset_box_versions, reset_positions_version
 from .._expression import ExpressionOps, OperatorExpression
 from .._guard import guard_message
+from .._layout import clear_layout_caches
+from .._potential_group import (
+    note_potential_write,
+    reset_potential_slot,
+    reset_potential_state,
+    reset_potential_versions,
+)
+from .._psinkr import PsinkrOps, record_wfc_reset
 from .._pwproj import record_species_meta
+from .._vloc_lr import VlocLrOps, record_vloc_g_write
 from . import fields
 from .hotops import HotOps
 from .layout import Layout
@@ -86,6 +100,13 @@ class MpiSession(
     ViewAccessors,
     WriteAccessors,
     PwprojOps,
+    BoxOps,
+    BoxCacheOps,
+    BoxCouplingOps,
+    BoxFftOps,
+    BoxSpectralOps,
+    PsinkrOps,
+    VlocLrOps,
 ):
     """MPI 轨（RPC 计算服务器客户端）SCF 原语面。
 
@@ -133,6 +154,7 @@ class MpiSession(
         self._geometry: tuple[NDArray[np.float64], float, NDArray[np.float64]] | None = None
         self._metadata_cache: Metadata | None = None
         self._layout_cache: Layout | None = None
+        self._bridge_cache: dict[str, object] | None = None
         self._kb_rank = 0
         self._forces_cutoff = 0.0
         self._stress_alpha = 0.0
@@ -144,6 +166,14 @@ class MpiSession(
         self._stress_rank_by_species: list[int] = []
         self._block_rows: dict[str, int] = {}
         self._live: dict[tuple[str, int], list[weakref.ref]] = {}
+        #: 最近一次成功写回的 positions 快照（O(natom) 元数据；wave-21/W5 零几何 fetch 门用：
+        #: 消费守卫的指纹比对不再每次 act 触发 ``FETCH_FIELD``；``setup``/``clean``/
+        #: ``allocate_forces`` 作废，``_write("positions")`` 成功后刷新）。server 侧 positions
+        #: 只经客户端写点变更，故该快照与驻留值同源。
+        self._positions_snapshot: NDArray[np.float64] | None = None
+        #: 最近一次成功写回的 ``vloc_g`` 内容指纹（wave-22/B2b：vloc_lr_g 失效 key 的零 fetch 来源，
+        #: 沿 positions 快照先例；``setup``/``clean``/``allocate_potential`` 作废）。
+        self._vloc_g_fingerprint: str | None = None
         self._reset_pwproj_meta()
         # 算符表达式是会话状态（type-register T018）：默认 `[K, Vloc, Vh, Vxc, KB]`，惰性。
         self._expression = OperatorExpression()
@@ -211,20 +241,35 @@ class MpiSession(
         self._ok(ops.OP_SETUP, [cell, float(cutoff), vectors.reshape(-1)])
         self._geometry = (cell.copy(), float(cutoff), vectors.copy())
         self._closed = False
+        clear_layout_caches(self)
+        self._positions_snapshot = None
+        self._vloc_g_fingerprint = None
+        reset_positions_version(self)
+        reset_box_versions(self)  # 盒守卫三计数器作废（与盒就绪位同位）
+        reset_potential_state(self)  # 势写点三版本 + 势组会话槽作废（C7/ADR-0074）
         self._invalidate()
         self._reset_pwproj_meta()
+        record_wfc_reset(self)
 
     def clean(self) -> None:
         """释放驻留资源；之后的原语/视图入口抛 RuntimeError（setup 可重新打开）。"""
         self._ok(ops.OP_CLEAN, [])
         self._closed = True
         self._geometry = None
+        clear_layout_caches(self)
+        self._positions_snapshot = None
+        self._vloc_g_fingerprint = None
+        reset_positions_version(self)
+        reset_box_versions(self)  # 盒守卫三计数器作废（与盒就绪位同位）
+        reset_potential_state(self)  # 势写点三版本 + 势组会话槽作废（C7/ADR-0074）
         self._invalidate()
         self._reset_pwproj_meta()
+        record_wfc_reset(self)
 
     def allocate_eigensolve(self, nband: int, expansion_factor: int) -> None:
         self._open(ops.OP_PREPARE_EIGENSOLVE, [int(nband), int(expansion_factor)])
         self._invalidate()
+        record_wfc_reset(self)
 
     def allocate_kb(self, angular_momenta: NDArray[np.int32], natom: int) -> None:
         """KB 列秩 = ``natom · Σ_l channel_l·(2l+1)``（客户端缓存，wire 上没有该项）。"""
@@ -240,6 +285,9 @@ class MpiSession(
 
     def allocate_potential(self) -> None:
         self._open(ops.OP_PREPARE_POTENTIAL, [])
+        self._vloc_g_fingerprint = None  # vloc_g 槽重建（零初始化）⇒ 指纹快照作废
+        reset_potential_versions(self, ("vh", "vxc"))  # vh_g/vxc_grid 槽重建零初始化 ⇒ 版本作废
+        reset_potential_slot(self)  # 势组会话槽作废（C7/ADR-0074）
         self._invalidate()
 
     def allocate_forces(
@@ -265,7 +313,7 @@ class MpiSession(
             ops.OP_PREPARE_FORCES,
             [int(natom), angular, mesh, mask, index, float(cutoff_rho_hartree)],
         )
-        record_species_meta(self, species_index, natom, len(angular_by_species))
+        record_species_meta(self, species_index, natom, len(angular_by_species), presence=mask)
         self._forces_cutoff = float(cutoff_rho_hartree)
         # 应力面的逐物种标量在 wire 上没有独立槽位：投影子数 = Σ_l channel_l·(2l+1) 的列数、
         # nmesh_κ = 该物种径向网格点数、rank_κ = atoms_κ·每原子列数，三者都由 allocate_forces
@@ -280,6 +328,8 @@ class MpiSession(
         ]
         self._stress_projectors = int(sum(item.size for item in angular))
         self._stress_radial = int(radial_sizes[0]) if len(radial_sizes) == 1 else 0
+        self._positions_snapshot = None  # 新 forces 槽位（positions 须重新写点）
+        reset_positions_version(self)  # 版本槽与快照同位作废（回退分支承接）
         self._invalidate()
 
     def allocate_stress(self, alpha: float) -> None:
@@ -535,6 +585,18 @@ class MpiSession(
         layout = self._layout()
         segments = fields.split(layout, name, index, values, rows=int(rows), width=int(width))
         fields.push_segments(self._call, name, index, segments)
+        if name == "positions":  # wave-21/W5：positions 写点成功后刷新消费守卫快照
+            snapshot = np.asarray(values, dtype=np.float64).reshape(-1).copy()
+            previous = self._positions_snapshot
+            if previous is None or not np.array_equal(snapshot, previous):
+                bump_positions_version(self)  # wave-23/C6a：内容变化才 bump（同值重入不 bump）
+            self._positions_snapshot = snapshot
+        if name == "vloc_g":  # wave-22/B2b：vloc_lr_g 失效 key 的 vloc_g 内容指纹快照
+            record_vloc_g_write(self, values)
+        if name == "vh_g":  # wave-23/C7：势写点事件（内容变化才 bump；同值重入不 bump）
+            note_potential_write(self, "vh", values)
+        if name == "vxc_grid":  # wave-23/C7：impl 层 vxc 版本（独立于 facade 代际戳）
+            note_potential_write(self, "vxc", values)
         if fields.FIELDS[name].kind == fields.BLOCKS:
             self._block_rows[name] = int(np.asarray(values).reshape(-1, max(int(width), 1)).shape[0])
         self._refresh(name, index)

@@ -147,7 +147,7 @@ cols（与已收录 rows 成对，语义唯一）均属**规范内登记**（卡
 
 ## 批14（BL-stress-analytic-03 C++ NLCC 应力）——accepted（编排者裁决 2026-12-06）
 `nlcc`（nonlinear core correction，非线性芯修正）是**标准领域缩写**（同 `kb`/`xc`/`lda` 类，RULES §3
-「标准领域缩写也须登记」），**Python 侧早已广泛使用**（`density.py`/`forces.py`/`run_scf/_forces.py`/
+「标准领域缩写也须登记」），**Python 侧早已广泛使用**（`density.py`/`forces.py`/`driver/_forces.py`/
 `__init__.py` 的 `calc_force_nlcc`/`rho_core`/nlcc 旗标），因 Python 命名 lint 覆盖尚 pending
 （BL-lint-python）此前未检。C++ NLCC 应力子卡（`calc_stress_nlcc`）命名 lint 覆盖 C++，故现登记备合规。
 语义唯一（非线性芯修正，赝势芯密度 ρ_c 参与 XC），无碰撞。`core`/`rho`/`transform`/`derivative` 为全称
@@ -170,7 +170,7 @@ cols（与已收录 rows 成对，语义唯一）均属**规范内登记**（卡
 
 ## 批16（BL-gga-01 libxc 接入管线）——accepted（编排者裁决 2026-12-06）
 `libxc` 是**交换关联泛函库专名**（library of exchange-correlation functionals，>4 字符 lint 启发式不报，
-但属新增记号须登记备合规）。本仓库经 ctypes 包本地 C libxc 5.2.3（ADR-0031 零安装），Python 模块
+但属新增记号须登记备合规）。本仓库经 ctypes 包本地 C libxc（现 7.2.1，ADR-0031 零安装），Python 模块
 `python/adm/scf/libxc.py`、函数 `calc_exc_vxc_lda_libxc`（Python）/ `calc_exc_vxc_libxc`（C++）。
 **命名裁决**：Python `calc_exc_vxc_lda_libxc`（4 下划线超 RULES §3 ≤3）**接受**，循 `calc_exc_vxc_lda_pz`
 先例（批7 pz 条目：Python 保留 lda 4 下划线祖父化，C++ 删 lda 3 下划线合规）；此处 `lda` 段**有语义**
@@ -179,7 +179,7 @@ cols（与已收录 rows 成对，语义唯一）均属**规范内登记**（卡
 `libxc_branch_change/pz_branch_change/invalid_density`（全称，**未新增缩写**）。
 | 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
 |---|---|---|---|---|
-| libxc | library of exchange-correlation functionals | 交换关联泛函库专名（ctypes 包本地 C libxc 5.2.3，ADR-0031）；Python 模块 libxc.py、calc_exc_vxc_lda_libxc（Python）/ calc_exc_vxc_libxc（C++） | 已登记 | 批16：BL-gga-01；库专名（>4 字启发式不报，登记备合规）；xc 早已登记，libxc 是库名非 xc 重复；Python 4 下划线循 pz 先例接受（lda 区分 GGA sibling）；语义唯一无碰撞 |
+| libxc | library of exchange-correlation functionals | 交换关联泛函库专名（ctypes 包本地 C libxc，ADR-0031；版本 7.2.1 per ADR-0082 D8）；Python 模块 libxc.py、calc_exc_vxc_lda_libxc（Python）/ calc_exc_vxc_libxc（C++） | 已登记 | 批16：BL-gga-01；库专名（>4 字启发式不报，登记备合规）；xc 早已登记，libxc 是库名非 xc 重复；Python 4 下划线循 pz 先例接受（lda 区分 GGA sibling）；语义唯一无碰撞 |
 
 ## 批17（BL-gga-02 GGA PBE）——accepted（编排者裁决 2026-12-06）
 `sine`（正弦，三角函数完整英文词，4 字母触发段长启发式但**非缩写**）加入 `PLAIN_SHORT_WORDS` 豁免
@@ -357,3 +357,35 @@ wire field_id/op 整数值、golden 帧内容与 `tests/data/rpc_frames/` 的 `"
 | nrdl | number of local radial functions (per l) | 每 `(ityp, l)` 的局域径向函数个数（≥1） | 已登记 | 批29：ADR-0055 D1 生成参数；与 `irdl` 成对 |
 | l | angular momentum quantum number | 角动量量子数（物理符号；`l ≥ 0`，实球谐阶） | 已登记 | 批29：物理符号（同 rho/psi 类）；同时作 `index_of` 形参名（单字母已登记故 min-length 合规） |
 | m | magnetic quantum number | 磁量子数（物理符号；固定 `−l..+l` 升序，ADR-0052 D2 / ADR-0055 D4） | 已登记 | 批29：物理符号（同 rho/psi 类）；同时作 `index_of` 形参名 |
+
+## 批30（wave-18/B1 小盒通信：`wfn` 登记）——implementor 依卡登记，待编排者验收
+任务卡 `.qoder/docs/tasks/wave-18/B1-mpi-communication.md`：C++ 交换原语参数名 `wfn_slab`
+（小盒调用方给出的实空间场 slab）需要 `wfn` 段；它与已登记的 `wfc`（**系数**）区分——`wfc`
+是球内 G 系数，`wfn` 是实空间场值（同一物理量波函数的不同表示，语义不碰撞）。
+
+| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
+|---|---|---|---|---|
+| wfn | wavefunction (real-space values) | 实空间波函数场值（盒格点 / slab 上的 u(r)）：`wfn_slab`、`test_atom_box.py` 的 `wfn`；与 `wfc`（倒空间系数）区分 | 已登记 | 批30：wave-18/B1；盒内核输入记号（ADR-0058 阶段 A/B 同源） |
+
+## 批31（wave-21/R3：ADR-0060 D11 定名 vloc_sr/vloc_lr + server 测试标准缩写批登记）——implementor 依卡登记，待编排者验收
+
+- **`sr`/`lr`（ADR-0060 D11 用户 2026-12-18 第三轮裁决定名）**：表达式扩展新 kind 定名
+  `vloc_sr` / `vloc_lr`（禁 short/long 全词版，卡面要求登记缩写注册表）。碰撞检查：本表
+  `sr`/`lr` 无既有语义占用（`grep '^| *sr *|'` / `'^| *lr *|'` 零命中），全仓标识符侧亦无
+  既有 `_sr`/`_lr` 语义（仅本次 `vloc_sr`/`vloc_lr` 计划使用）；`vloc` 已登记（局域势），
+  `sr`/`lr` 各补距离区间语义，一缩写一语义不碰撞。
+- **`atol`/`rng`/`tmp`（默认门 tests/server_*.py 14 问题修复）**：三者均为标准 pytest /
+  科学计算缩写（`numpy.isclose(atol=...)` / `numpy.random.Generator` / pytest 内建
+  `tmp_path` 夹具），按卡「标准 pytest/科学计算缩写可批量登记」登记；`tmp_path` 是 pytest
+  注入的夹具名，改名即断夹具注入，故必须登记而非改名。碰撞检查：本表 `atol`/`rng`/`tmp`
+  零命中（`tmp` 仅在 lint_naming_constants.py 注释里作为"不放 PLAIN_SHORT_WORDS"的反例提到，
+  非语义占用），全仓标识符侧无冲突语义。`rng` 是随机数生成器（不是 range）；`atol` 是绝对
+  容差（与已登记 `tol` 区分：`tol` 通用数值容差，`atol` 是测试断言的绝对容差参数名）。
+
+| 缩写 | 全称 | 语义 / 语境 | 状态 | 备注 |
+|---|---|---|---|---|
+| sr | short-range | 短程：`vloc_sr`（表达式扩展内置 kind，短程局域势；ADR-0060 D11 用户裁决定名，禁 `short` 全词版） | 已登记 | 批31：ADR-0060 D11；碰撞检查：本表/全仓无既有 `sr` 语义占用；与 `vloc` 组合 |
+| lr | long-range | 长程：`vloc_lr`（表达式扩展内置 kind，长程局域势；ADR-0060 D11 用户裁决定名，禁 `long` 全词版） | 已登记 | 批31：ADR-0060 D11；与 `sr` 成对；碰撞检查：本表/全仓无既有 `lr` 语义占用 |
+| atol | absolute tolerance | 测试断言的绝对容差参数：`server_hot_numeric_test.py` 的 `assert_close(..., atol=...)` / `assert_field_close(..., atol=...)`（沿用 `numpy.isclose` 参数名） | 已登记 | 批31：wave-21/R3 默认门修复；标准科学计算缩写（numpy.isclose 参数名）；与 `tol`（通用数值容差）区分：atol 是测试断言专用绝对容差 |
+| rng | random number generator | 随机数生成器实例：`server_hot_support.py` 的 `noise(rng, shape)` 形参（`numpy.random.Generator`） | 已登记 | 批31：wave-21/R3 默认门修复；标准 numpy 缩写（非 range 缩写）；语义唯一无碰撞 |
+| tmp | temporary | 临时目录/文件：pytest 内建夹具 `tmp_path`（`server_integration_test.py` 等测试形参，pytest 注入名不可改） | 已登记 | 批31：wave-21/R3 默认门修复；标准 pytest 缩写（夹具 `tmp_path`）；改全称会断 pytest 夹具注入，故登记 |

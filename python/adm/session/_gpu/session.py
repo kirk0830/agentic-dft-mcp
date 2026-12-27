@@ -33,7 +33,7 @@
 ``nstart×nstart`` 小本征问题交回 host 原语——该回退属每次 RR 都会走到的**正常路径**，其可用性由
 ``rayleigh_ritz_gpu._cusolver_available()`` 显式探询（本模块不吞、不改）。
 
-**不是 GPU 版 run_scf**（F-ORCH）：本类只暴露原语；参考环 ``reference_scf(session, ...)`` 仍由
+**不是 GPU 版 run**（F-ORCH）：本类只暴露原语；参考环 ``reference_scf(session, ...)`` 仍由
 ``adm.session._reference`` 逐原语编排，仅供对照 oracle。
 
 **实现拆分（ADR-0028 尺寸门）**：本模块只留核心 + 生命周期 + 内部守卫/读写；9 个热点原语见
@@ -53,16 +53,34 @@ import numpy as np
 from adm import _BUILD_HINT, _core
 from adm.scf.hamiltonian_gpu import hpsi as hpsi_cupy
 
+from .._box_cache import BoxCacheOps
+from .._box_coupling import BoxCouplingOps
+from .._box_fft import BoxFftOps
+from .._box_spectral import BoxSpectralOps
+from .._boxes import (
+    BoxOps,
+    bump_positions_version,
+    reset_box_versions,
+    reset_positions_version,
+)
 from .._expression import ExpressionOps, OperatorExpression
+from .._potential_group import (
+    reset_potential_slot,
+    reset_potential_state,
+    reset_potential_versions,
+)
+from .._psinkr import bump_wfc_version, record_wfc_reset
 from .._pwproj import record_species_meta
 from .accessors import ViewAccessors, WriteAccessors
 from .hotops import HotOps
 from .layout import GpuLayout
+from .psinkr import PsinkrOps, reset_psinkr
 from .pwproj import GpuPwprojOps, _GpuKbResident
 from .scalars import ObjectAccessors, ScalarAccessors
 from .stress import StressOps
 from .stress_spin import SpinStressOps
 from .stress_staging import GpuStressDevice
+from .unsupported import UnsupportedWave22Ops
 from .workspace import GpuWorkspace, _import_cupy
 
 if TYPE_CHECKING:
@@ -82,6 +100,13 @@ class GpuSession(
     HotOps,
     StressOps,
     SpinStressOps,
+    UnsupportedWave22Ops,
+    PsinkrOps,
+    BoxOps,
+    BoxCacheOps,
+    BoxCouplingOps,
+    BoxFftOps,
+    BoxSpectralOps,
     ExpressionOps,
     ScalarAccessors,
     ObjectAccessors,
@@ -129,6 +154,8 @@ class GpuSession(
         self._expression_pending: dict[str, object] | None = None
         # 结构快路径（wave-9/20d）的对角表 device 副本：按原表对象 id 缓存（表达式编辑即换表）。
         self._device_tables: dict[int, object] = {}
+        # positions 写点快照/版本（盒几何守卫用；setup/clean/allocate_forces 作废，沿 CPU 先例）。
+        self._positions_snapshot: NDArray[np.float64] | None = None
 
     # ---- 生命周期 -----------------------------------------------------------------
     def setup(
@@ -154,19 +181,34 @@ class GpuSession(
         self._workspace = workspace
         self._live.clear()
         self._closed = False
+        self._positions_snapshot = None
+        reset_positions_version(self)
+        reset_box_versions(self)  # 盒守卫三计数器作废（与盒就绪位同位）
+        reset_potential_state(self)  # 势写点三版本 + 势组会话槽作废（与 threads 轨同口径防 ABA）
+        record_wfc_reset(self)  # psinkr 脏事件版本表清空
+        reset_psinkr(workspace)  # psinkr device 槽/标签/计数作废（重入 setup 不继承旧块）
 
     def clean(self) -> None:
         """释放驻留资源；之后的原语/视图入口抛 RuntimeError（setup 可重新打开）。"""
         if self._workspace is not None:
+            reset_psinkr(self._workspace)  # psinkr 槽/标签/计数作废
             self._workspace.release()
         self._workspace = None
         self._layout = None
         self._live.clear()
         self._device_tables.clear()
         self._closed = True
+        self._positions_snapshot = None
+        reset_positions_version(self)
+        reset_box_versions(self)  # 盒守卫三计数器作废（与盒就绪位同位）
+        reset_potential_state(self)  # 势写点三版本 + 势组会话槽作废
+        record_wfc_reset(self)  # psinkr 脏事件版本表清空（device 槽由 release 作废）
 
     def allocate_eigensolve(self, nband: int, expansion_factor: int) -> None:
-        self._open_workspace().allocate_eigensolve(nband, expansion_factor)
+        workspace = self._open_workspace()
+        workspace.allocate_eigensolve(nband, expansion_factor)
+        reset_psinkr(workspace)  # psinkr 槽标签/计数随 eigensolve 组重备料作废
+        record_wfc_reset(self)
         self._live.clear()
 
     def allocate_kb(self, angular_momenta: NDArray[np.int32], natom: int) -> None:
@@ -180,6 +222,8 @@ class GpuSession(
     def allocate_potential(self) -> None:
         self._open_workspace().allocate_potential()
         self._live.clear()
+        reset_potential_versions(self, ("vh", "vxc"))  # vh_g/vxc_grid 槽重建零初始化 ⇒ 版本作废
+        reset_potential_slot(self)  # 势组会话槽作废（沿 threads 轨先例）
 
     def allocate_forces(
         self,
@@ -195,7 +239,9 @@ class GpuSession(
             if species_index is None
             else np.asarray(species_index, dtype=np.int64).reshape(-1)
         )
-        record_species_meta(self, index, int(natom), len(list(angular_by_species)))
+        record_species_meta(
+            self, index, int(natom), len(list(angular_by_species)), presence=presence
+        )
         self._open_workspace().allocate_forces(
             natom,
             list(angular_by_species),
@@ -205,6 +251,30 @@ class GpuSession(
             index,
         )
         self._live.clear()
+        self._positions_snapshot = None  # 新 forces 槽位（positions 须重新写点）
+        reset_positions_version(self)  # 版本槽与快照同位作废（回退分支承接）
+
+    def push_positions(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
+        """写 ``positions()``（(natom, 3) Bohr）；成功后记 positions 快照与版本。
+
+        与 threads/MPI 轨同事件化口径：内容变化才 bump ``positions_version``（同值重入不误报）。
+        """
+        view = self._store("positions", None, values)
+        snapshot = np.asarray(view, dtype=np.float64).reshape(-1).copy()
+        previous = self._positions_snapshot
+        if previous is None or not np.array_equal(snapshot, previous):
+            bump_positions_version(self)
+        self._positions_snapshot = snapshot
+        return view
+
+    def accept_wfc(self, ik: int) -> None:
+        """把 ``wfc_back(ik)`` 提升为 front（HotOps 原语）＋该 k 的 ``wfc_version`` 递增。
+
+        psinkr 自动脏事件（沿 CPU threads/MPI 同口径）：换指针后旧实空间 ψ 块即刻失配，
+        下次 ``ensure_psinkr`` / kb act s=1 命中路重建（禁静默陈旧）。
+        """
+        super().accept_wfc(int(ik))
+        bump_wfc_version(self, int(ik))
 
     # ---- GPU 轨 affordance（facade 之外，供审计/诊断） -----------------------------
     def residency_bytes(self) -> int:
@@ -278,12 +348,16 @@ class GpuSession(
         """访问器：device → 新 numpy 副本，并登记（供后续 ``_refresh`` 复现别名可见性）。"""
         workspace = self._open_workspace()
         values = workspace.cupy.asnumpy(workspace.array(name, index))
+        self._remember(name, index, values)
+        return values
+
+    def _remember(self, name: str, index: int | None, array: NDArray) -> None:
+        """登记手交出去的快照（weakref：调用方丢引用即自然摘除，不持内存；同 MPI 轨口径）。"""
         key = (name, -1 if index is None else int(index))
         refs = [ref for ref in self._live.get(key, []) if ref() is not None]
-        if not any(ref() is values for ref in refs):
-            refs.append(weakref.ref(values))
+        if not any(ref() is array for ref in refs):
+            refs.append(weakref.ref(array))
         self._live[key] = refs
-        return values
 
     def _store(self, name: str, index: int | None, values: NDArray) -> NDArray:
         """``push_X``：调用方 numpy → 驻留 device 槽（形状须与驻留槽逐维相同）。"""

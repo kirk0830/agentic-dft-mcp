@@ -8,8 +8,10 @@
 
 ## 来源（provenance）
 
-- 生成脚本：`tools/gen_fft_golden.py`（本仓库）。
-- 两类参考实现（`reference` 头字段标明）：
+- 生成脚本：`tools/gen_fft_golden.py` 已随 `planewave_mpi` 退休（ADR-0061）移入仓外隔离区
+  `~/data/adm-legacy-quarantine-2026-12-18/tools/gen_fft_golden.py`（判据 B：golden 值本质来自
+  并行参考，无独立串行参考）。**本目录 golden 冻结为历史参考**，不再可再生；ctest 回归保护不丢。
+- 两类参考实现（`reference` 头字段标明；历史记录）：
 
   | `reference` | Python 侧 | 用途 |
   |---|---|---|
@@ -17,7 +19,7 @@
   | `serial` | `python/adm/scf/planewave.py` `fft_grid_to_g` / `fft_g_to_grid` | 只用于单轴分项用例（另两轴长度为 1，1D 变换退化为恒等） |
 
   Python 侧**不**因本波次改动。
-- 生成命令（在仓库根目录，P 必须与文件后缀一致）：
+- 生成命令（**已冻结，仅历史存档，不再可执行**；在仓库根目录，P 必须与文件后缀一致）：
 
   ```
   module load abk

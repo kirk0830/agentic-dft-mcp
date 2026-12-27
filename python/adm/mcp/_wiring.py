@@ -53,12 +53,14 @@ from ._registry import (
     require_index,
 )
 from ._performance import finish_cost, meter_for, start_cost
+from ._values import BAD_ARGUMENT
 
 __all__ = [
     "jsonable",
     "materialise",
     "occupations_of",
     "resolve_artifact",
+    "symmetry_ops_of",
     "tool_error",
     "tool_meta",
     "global_meta",
@@ -227,6 +229,54 @@ def occupations_of(reference: object) -> list[np.ndarray] | None:
     return [array[index] for index in range(array.shape[0])]
 
 
+def symmetry_ops_of(reference: object, tool: str = "symmetrize_rho_g") -> dict:
+    """对称性操作入参 → ``{"rotations", "translations", (time_reversal), (symprec)}``（只收敛类型）。
+
+    唯一实现（DRY）：``calc_symmetry_ops`` / ``symmetrize_rho_g`` / ``symmetrize_forces`` /
+    ``calc_ir_kpoints`` / ``make_mp_kmesh`` 共用同一份句柄解析与形状校验。``time_reversal`` 是
+    容器的逐 op 数组（ADR-0018 增补 D2）：有就校验形状并原样带下去（标量密度的群平均不用 Θ，但
+    容器契约完整性不许丢键）；内联手搓 ``{rotations, translations}`` 仍可用于标量密度（Θ 对总密度
+    恒等）；ir-k 折叠/磁化通道需要该键，缺失由下游原语显式报错（不在这里补默认值）。
+    ``symprec`` 是探测容差（有就原样带下去）：``symmetrize_forces`` 的 ``tol=None ⇒ 10·symprec``
+    依赖它；缺键时下游核按 1e-5 兜底。
+    """
+    if reference is None:
+        raise RegistryError(
+            BAD_ARGUMENT,
+            f"{tool} 需要 symmetry_ops：先调 calc_symmetry_ops，把它回传的 "
+            "buf://prep/... 句柄传进来（或内联 {rotations, translations}）",
+        )
+    artifact = resolve_artifact(reference)
+    if (
+        not isinstance(artifact, dict)
+        or "rotations" not in artifact
+        or "translations" not in artifact
+    ):
+        raise RegistryError(
+            BAD_ARGUMENT,
+            "symmetry_ops 须是 calc_symmetry_ops 的产物（含 rotations / translations 的 dict）",
+        )
+    rotations = np.asarray(artifact["rotations"], dtype=np.int64)
+    if rotations.ndim != 3 or rotations.shape[1:] != (3, 3):
+        raise ValueError(f"rotations 须为 (nops, 3, 3)，收到 {rotations.shape}")
+    translations = np.asarray(artifact["translations"], dtype=np.float64)
+    if translations.shape != (rotations.shape[0], 3):
+        raise ValueError(
+            f"translations {translations.shape} 与 rotations ({rotations.shape[0]}, 3) 不符"
+        )
+    narrowed = {"rotations": rotations, "translations": translations}
+    if "time_reversal" in artifact:
+        flags = np.asarray(artifact["time_reversal"])
+        if flags.shape != (rotations.shape[0],):
+            raise ValueError(
+                f"time_reversal 须为 ({rotations.shape[0]},) 逐 op 数组，收到 {flags.shape}"
+            )
+        narrowed["time_reversal"] = flags.astype(bool)
+    if artifact.get("symprec") is not None:
+        narrowed["symprec"] = float(artifact["symprec"])
+    return narrowed
+
+
 def resident_rho(session: object) -> np.ndarray:
     """驻留 ``rho_grid()`` → caller-owned **C-order** 全网格（布局桥，无物理）。"""
     from adm.session import density_rows, gather_rows
@@ -381,6 +431,41 @@ def status_block(status: object, **extra: object) -> dict:
     return block
 
 
+def _normalized_error(name: str, error: BaseException, session_id: str | None) -> dict:
+    """异常 → 同构错误 metadata（RegistryError 取 code/message，其余异常透传 code 或兜底）。"""
+    if isinstance(error, RegistryError):
+        return tool_error(name, error.code, error.message, session_id=session_id)
+    # 异常自带 ``code`` 时透传（契约同构错误面，如自定义项 ``contract_violation``）：
+    # 同一类失败在三轨/各 tool 边界必须是同一 code，agent 才能按 code 分支重试。
+    return tool_error(
+        name,
+        getattr(error, "code", "primitive_error"),
+        f"{type(error).__name__}: {error}",
+        session_id=session_id,
+    )
+
+
+def _meter_and_cost(
+    name: str,
+    session: object | None,
+    session_id: str | None,
+    clock: tuple[float, object],
+    result: object,
+) -> object:
+    """成功与失败共用的收尾：装 ``cost`` 并记进会话计量环。"""
+    cost = finish_cost(clock)
+    failed = isinstance(result, dict) and bool(result.get("error"))
+    meter_for(str(session_id) if session is not None else None).record(
+        name,
+        cost,
+        error=failed,
+        backend="" if session is None else backend_of(session),
+    )
+    if isinstance(result, dict):
+        result["cost"] = cost
+    return result
+
+
 def wired(fn):
     """tool 边界装饰器：原语异常 / 句柄解析失败 → 同构错误 metadata（不抛给 MCP 框架）。
 
@@ -390,9 +475,40 @@ def wired(fn):
     **性能理智面**（ADR-0046 D5；wave-9/20d）：成功与失败回传都在这里装 ``cost``
     （``wall_ms`` + GPU 轨 ``device_ms``），并记进会话计量环——agent 读一次返回就知道这一步
     花了多少毫秒，``performance_report`` 消费同一份记录（计量不可伪造：agent 无法写入）。
+
+    按 ``inspect.iscoroutinefunction`` 分同步/async 两条 wrapper 分支，共用同一套错误归一与
+    ``_meter_and_cost`` 收尾（navigation/feedback 的 async tool 也走同一契约）。
     """
     name = fn.__name__
     first = next(iter(inspect.signature(fn).parameters), None)
+
+    if inspect.iscoroutinefunction(fn):
+        @functools.wraps(fn)
+        async def async_wrapper(*args: object, **kwargs: object) -> dict:
+            session_id = None
+            if first == "session_id":
+                session_id = args[0] if args else kwargs.get("session_id")
+            session = default_registry().find(session_id) if session_id is not None else None
+            clock = start_cost(session)
+            try:
+                if session_id is not None and session is None:
+                    raise RegistryError(
+                        UNKNOWN_SESSION,
+                        f"session {session_id!r} 不在本 registry"
+                        f"（存活：{list(default_registry().session_ids())}）",
+                    )
+                result = await fn(*args, **kwargs)
+            except (
+                RegistryError,
+                RuntimeError,
+                ValueError,
+                TypeError,
+                NotImplementedError,
+            ) as error:
+                result = _normalized_error(name, error, session_id)
+            return _meter_and_cost(name, session, session_id, clock, result)
+
+        return async_wrapper
 
     @functools.wraps(fn)
     def wrapper(*args: object, **kwargs: object) -> dict:
@@ -409,27 +525,14 @@ def wired(fn):
                     f"（存活：{list(default_registry().session_ids())}）",
                 )
             result = fn(*args, **kwargs)
-        except RegistryError as error:
-            result = tool_error(name, error.code, error.message, session_id=session_id)
-        except (RuntimeError, ValueError, TypeError, NotImplementedError) as error:
-            # 异常自带 ``code`` 时透传（契约同构错误面，如自定义项 ``contract_violation``）：
-            # 同一类失败在三轨/各 tool 边界必须是同一 code，agent 才能按 code 分支重试。
-            result = tool_error(
-                name,
-                getattr(error, "code", "primitive_error"),
-                f"{type(error).__name__}: {error}",
-                session_id=session_id,
-            )
-        cost = finish_cost(clock)
-        failed = isinstance(result, dict) and bool(result.get("error"))
-        meter_for(str(session_id) if session is not None else None).record(
-            name,
-            cost,
-            error=failed,
-            backend="" if session is None else backend_of(session),
-        )
-        if isinstance(result, dict):
-            result["cost"] = cost
-        return result
+        except (
+            RegistryError,
+            RuntimeError,
+            ValueError,
+            TypeError,
+            NotImplementedError,
+        ) as error:
+            result = _normalized_error(name, error, session_id)
+        return _meter_and_cost(name, session, session_id, clock, result)
 
     return wrapper

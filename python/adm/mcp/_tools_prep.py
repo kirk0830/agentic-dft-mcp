@@ -29,7 +29,7 @@ from adm.session import (
 from ._prep_cache import cached_prep
 from ._values import BAD_ARGUMENT, PREP_PREFIX, is_handle, prep_book, resolve_array
 from ._registry import RegistryError
-from ._wiring import hints, jsonable, wired
+from ._wiring import hints, jsonable, symmetry_ops_of, wired
 
 __all__ = ["read_upf", "make_mp_kmesh", "generate_gbas_k", "estimate_nbands", "calc_vnn"]
 
@@ -43,9 +43,19 @@ def _cached_read_upf(path: str) -> tuple[Any, dict]:
 
 @cached_prep
 def _cached_kmesh(
-    cell: np.ndarray, divisions: list[int], shift: Any
+    cell: np.ndarray,
+    divisions: list[int],
+    shift: Any,
+    symmetry_reduction: bool,
+    symmetry_ops: dict | None,
 ) -> tuple[Any, dict]:
-    return prep_kmesh(cell, divisions, shift)
+    return prep_kmesh(
+        cell,
+        divisions,
+        shift,
+        symmetry_reduction=symmetry_reduction,
+        symmetry_ops=symmetry_ops,
+    )
 
 
 @cached_prep
@@ -154,13 +164,36 @@ def read_upf(path: str) -> dict:
 
 
 @wired
-def make_mp_kmesh(cell: Any = None, divisions: Any = None, shift: Any = None) -> dict:
-    """见 ``adm.session.make_mp_kmesh``。"""
+def make_mp_kmesh(
+    cell: Any = None,
+    divisions: Any = None,
+    shift: Any = None,
+    symmetry_reduction: bool = False,
+    symmetry_ops: Any = None,
+) -> dict:
+    """见 ``adm.session.make_mp_kmesh``（``symmetry_reduction=True`` 时出 ir-k 9 键 dict）。"""
+    ops = None if symmetry_ops is None else symmetry_ops_of(symmetry_ops, tool="make_mp_kmesh")
     kpoints, metadata = _cached_kmesh(
         np.asarray(_array(cell), dtype=np.float64).reshape(3, 3),
         [int(value) for value in np.asarray(_array(divisions)).reshape(-1)],
         None if shift is None else _array(shift),
+        bool(symmetry_reduction),
+        ops,
     )
+    if symmetry_reduction:
+        return _enrich(
+            metadata,
+            "make_mp_kmesh",
+            kind="kmesh",
+            item=kpoints,
+            values=kpoints,
+            diagnostics={
+                "nk": int(kpoints["nk"]),
+                "nk_full": int(kpoints["nk_full"]),
+                "n_ops_used": int(kpoints["n_ops_used"]),
+            },
+            actions=("setup", "accumulate_rho", "calc_energy", "generate_gbas_k", "estimate_nbands"),
+        )
     return _enrich(
         metadata,
         "make_mp_kmesh",
@@ -174,21 +207,35 @@ def make_mp_kmesh(cell: Any = None, divisions: Any = None, shift: Any = None) ->
 
 @wired
 def generate_gbas_k(cell: Any = None, cutoff_hartree: float = 0.0, k_cart: Any = None) -> dict:
-    """见 ``adm.session.generate_gbas_k``。"""
+    """逐 k 建平面波 G 基组（``0.5·|G+k|² ≤ cutoff_hartree``），见 ``adm.session.generate_gbas_k``。
+
+    Args:
+        cell: (3, 3) 晶格矢量（行是 ``a_i``，Bohr）；可传内联数组或 ``buf://prep/...`` 句柄。
+        cutoff_hartree: 动能截断 ``E_cut``（**Hartree**；与 session 原函数一致）。
+        k_cart: (nk, 3) 笛卡尔波矢（Bohr⁻¹），如 ``make_mp_kmesh`` 的 ``k_cart``；
+            必填，空列表/形状非法由原函数抛 ``ValueError``，``@wired`` 回同构可恢复 ``error``。
+
+    Returns:
+        备料 metadata；``handles["artifact"]`` 为 ``buf://prep/...`` 句柄，载荷是
+        ``{"pws", "k_bases", "k_cart", "ng"}``（与 ``adm.session.generate_gbas_k`` 一致：
+        ``pws`` 是 Γ 球全局平面波网格 dict，``k_bases`` 才是逐 k 的 dict 列表，每项含
+        ``gk_cart`` (ng,3)、``ng`` 等）；``diagnostics`` 补 ``nk``（k 点数）与
+        ``ng_per_k``（逐 k 平面波数，Python int 列表，与 ``k_bases`` 一一对应）。
+    """
     spheres, metadata = _cached_gbas(
         np.asarray(_array(cell), dtype=np.float64).reshape(3, 3),
         float(cutoff_hartree),
         np.asarray(_array(k_cart), dtype=np.float64).reshape(-1, 3),
     )
-    plainewaves = list(spheres["pws"])
+    k_bases = list(spheres["k_bases"])
     return _enrich(
         metadata,
         "generate_gbas_k",
         kind="gbas",
         item=spheres,
         diagnostics={
-            "nk": len(plainewaves),
-            "ng_per_k": [int(np.asarray(item["g_cart"]).shape[0]) for item in plainewaves],
+            "nk": len(k_bases),
+            "ng_per_k": [int(np.asarray(item["gk_cart"]).shape[0]) for item in k_bases],
         },
         actions=("estimate_nbands", "setup"),
     )

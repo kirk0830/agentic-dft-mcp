@@ -58,7 +58,7 @@ performance improvised and woven by an intelligent agent.
 ## 2. The agent is the DFT engine
 
 The v0.1.0 server exposes only **primitives** — there is no "run the whole SCF in one click" black
-box. `run_scf` in this repository is merely a frozen reference implementation (oracle), not a product
+box. `run` in this repository is merely a frozen reference implementation (oracle), not a product
 entry point. SCF is decomposed into one tool per step — diagonalization, density, potential,
 occupation, mixing, convergence check — and the agent, drawing on its own computational chemistry
 knowledge, strings them together round by round, personally.
@@ -227,9 +227,9 @@ PYTHONPATH=python ~/data/micromamba/envs/abk-gpu/bin/python -m adm.mcp stdio    
 | Non-hot numerics | 14 | `calc_occupation` `accumulate_rho` `calc_energy` `calc_drho` `check_rho_e_conv` `mix_rho` `init_wfc` `solve_warm` `init_rho_from_atomic` `init_kbproj_vloc_core_tables` `init_gplusk_ekin_kb` `calc_vh_vloc_vxc` `set_positions_charges` `symmetrize_rho_g` |
 | Data plane | 2 | `inspect_field` `push_field` (30 views + 20 write entry points folded here, parameterized by field name) |
 | Performance sanity | 1 | `performance_report` (per-primitive / per-operator-term call counts and timings, transport bytes/channel mix, two-round split of custom terms, hot ranking and corrective suggestions; read-only, `reset` clears metering only) |
-| Skills / validation | 3 | `run_scf_to_convergence` (optional wrapper around `reference_scf`) `validate_forces_fd` `validate_stress_fd` |
+| Skills / validation | 3 | `run_to_convergence` (optional wrapper around `reference_scf`) `validate_forces_fd` `validate_stress_fd` |
 
-**Not exposed**: `run_scf` (frozen oracle, not a product entry), `fill_forces_staging` (composite
+**Not exposed**: `run` (frozen oracle, not a product entry), `fill_forces_staging` (composite
 internalized), the 21 scalar properties (merged into `session_status`).
 Tool descriptions are **generated** from primitive docstrings + affordance rationales (single source).
 
@@ -252,7 +252,7 @@ stress Hartree/Bohr³).
 | Gate | Result |
 |---|---|
 | Agent-style round-by-round primitive SCF (Si diamond, Γ-only) vs `reference_scf` | Energy / free energy / entropy / forces / eigenvalues / occupations / per-generation trajectory agree within 1e-8 |
-| Skill path `run_scf_to_convergence`, same configuration | Same converged quantities (identical iteration count) |
+| Skill path `run_to_convergence`, same configuration | Same converged quantities (identical iteration count) |
 | threads / gpu / mpi, all three tracks | Each runs the same configuration; the mpi track runs for real through MCP, energy vs the threads reference within 1e-8 |
 | `calc_stress` through MCP vs the FD harness | Diagonal components differ from the full-SCF energy-strain derivative by ~4e-9 Hartree/Bohr³ (tolerance 1e-3) |
 | `pip install -e .` + entry-point stdio handshake | `tools/list`: 49 names verbatim identical to the registry; `server_info = adm-scf/0.1.0` |
@@ -282,3 +282,4 @@ adm v0.1.0 was completed entirely with the support of the Qoder open-source supp
 |---|---|
 | Changelog | [`CHANGELOG.md`](CHANGELOG.md) |
 | Development rules | [`RULES.md`](RULES.md), [`AGENTS.md`](AGENTS.md) |
+| Masked range-separation guide (atom-centered operators) | [`docs/range-separated-operators.md`](docs/range-separated-operators.md) |

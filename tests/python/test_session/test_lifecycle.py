@@ -43,7 +43,7 @@ def _first_generation(session, basis, pseudopotential, k_cart=SI_K_CART):
     rho_guess = density_from_wfc(session, 0)
     session.rho_from_wfc(0, session.wfc(0), SI_OCCUPATION)
     potential_staging(session, basis, rho_guess, pseudopotential)
-    status, _converged, _niter = session.eigensolve(
+    status, _converged, _niter, _residual = session.eigensolve(
         0, session.nband, EIGEN_TOL, 100, SI_EXPANSION, session.map_wave(0).ngmax
     )
     return status, np.asarray(session.evals(0)).copy()
@@ -97,8 +97,8 @@ def test_clean_then_setup_rebuilds_f7_chain(si_pseudopotential, si_basis) -> Non
 def test_accept_wfc_swaps_pointer_and_keeps_old_views() -> None:
     session = make_session()
     _allocate_all(session)
-    session.potential_grid_field()[:] = 0.0
-    session.kb_p(0)[:] = 0.0
+    session.potential_grid()
+    session._impl._context.kb_p(0, writeable=True)[:] = 0.0
     session._impl._context.push_kb_c_block(0, np.zeros(session.kb_rank * session.kb_rank))
     write_initial_guess(session, 0)
 
@@ -106,7 +106,7 @@ def test_accept_wfc_swaps_pointer_and_keeps_old_views() -> None:
     back = session.wfc_back(0)
     front_snapshot = np.array(front, copy=True)
     marker = 3.0 + 1.0j
-    back[:] = marker
+    session._impl._context.wfc_back(0, writeable=True)[:] = marker
     session.accept_wfc(0)
 
     assert np.shares_memory(session.wfc(0), back)

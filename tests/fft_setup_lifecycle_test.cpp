@@ -213,6 +213,28 @@ std::vector<Int> full_stick_columns(std::size_t nstick, std::size_t ngrid_y) {
     return columns;
 }
 
+//: ADR-0079 D3：C++ 校验函数收 caller-owned owner 计数工作区（测试侧临时分配）。
+bool partition_valid(const adm::FftGridRankPartition& part) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_partition_valid(part, ns_counted);
+}
+
+bool kernel_valid(const adm::FftGridRankPartition& part, const adm::PlanewaveParallelMapping& map,
+                  std::size_t ngrid_x, std::size_t ngrid_y, std::size_t ngrid_z) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_kernel_valid(part, map, ngrid_x, ngrid_y, ngrid_z, ns_counted);
+}
+
+bool transpose_layout_valid(const adm::PlanewaveParallelMapping& map, const LayoutCase& record,
+                            const adm::FftGridRankPartition& part, std::size_t ngrid_z,
+                            std::span<const Int> columns) {
+    std::vector<char> taken(record.ngrid[0] * record.ngrid[1], 0);
+    std::vector<std::size_t> locals(part.ns_local, 0U);
+    std::vector<std::size_t> counts(part.nrank, 0U);
+    return adm::is_transpose_layout_valid(map, part, record.ngrid[0], record.ngrid[1], ngrid_z,
+                                          columns, taken, locals, counts);
+}
+
 // 两布局划分（波函数 = 并集棒 balanced；密度 = 全网格 inherit），外加 parent_stick 表。
 struct LayoutPartitions {
     adm::FftGridRankPartition wave;
@@ -232,7 +254,7 @@ bool build_layout_partitions(const LayoutCase& record, std::size_t nrank, std::s
     const std::vector<std::size_t> full_lengths(nstick, record.ngrid[2]);
     parts.density = adm::build_fft_partition_inherit(full_lengths, parts.parent_table, parts.wave,
                                                      record.ngrid[2], nrank, irank);
-    return adm::is_fft_partition_valid(parts.wave) && adm::is_fft_partition_valid(parts.density);
+    return partition_valid(parts.wave) && partition_valid(parts.density);
 }
 
 adm::PlanewaveParallelMapping make_single_k_mapping(const LayoutCase& record,
@@ -428,11 +450,11 @@ TEST(FftSetupLifecycleTest, PinsTwoLayoutSetupShape) {
             make_density_mapping(*record, parts.density);
         EXPECT_TRUE(adm::is_mapping_valid(density_map)) << wanted;
         EXPECT_TRUE(adm::mapping_fits_partition(density_map, parts.density)) << wanted;
-        EXPECT_TRUE(adm::is_transpose_layout_valid(density_map, parts.density, record->ngrid[0],
-                                                   record->ngrid[1], stride_z, full_columns))
+        EXPECT_TRUE(
+            transpose_layout_valid(density_map, *record, parts.density, stride_z, full_columns))
             << wanted;
-        EXPECT_TRUE(adm::is_fft_kernel_valid(parts.density, density_map, record->ngrid[0],
-                                             record->ngrid[1], stride_z))
+        EXPECT_TRUE(
+            kernel_valid(parts.density, density_map, record->ngrid[0], record->ngrid[1], stride_z))
             << wanted;
         EXPECT_EQ(density_map.ngmax, parts.density.ng_local) << wanted;
 
@@ -525,8 +547,7 @@ TEST(FftSetupLifecycleTest, ReusesPlansAcrossK) {
                 make_single_k_mapping(*record, parts.wave, ik);
             EXPECT_TRUE(adm::is_mapping_valid(map)) << wanted << " k=" << ik;
             EXPECT_TRUE(adm::mapping_fits_partition(map, parts.wave)) << wanted << " k=" << ik;
-            EXPECT_TRUE(adm::is_fft_kernel_valid(parts.wave, map, record->ngrid[0],
-                                                 record->ngrid[1], stride_z))
+            EXPECT_TRUE(kernel_valid(parts.wave, map, record->ngrid[0], record->ngrid[1], stride_z))
                 << wanted << " k=" << ik;
             EXPECT_LE(map.ngmax, parts.wave.ng_local) << wanted << " k=" << ik;
             if (map.ngmax == 0U) {
@@ -539,8 +560,8 @@ TEST(FftSetupLifecycleTest, ReusesPlansAcrossK) {
         empty_map.ngmax = 0;
         empty_map.ng_per_k.assign(1U, 0U);
         EXPECT_TRUE(adm::is_mapping_valid(empty_map)) << wanted;
-        EXPECT_TRUE(adm::is_fft_kernel_valid(parts.wave, empty_map, record->ngrid[0],
-                                             record->ngrid[1], stride_z))
+        EXPECT_TRUE(
+            kernel_valid(parts.wave, empty_map, record->ngrid[0], record->ngrid[1], stride_z))
             << wanted;
 
         for (std::size_t slot = 0; slot < adm::FFT_PLAN_COUNT; ++slot) {

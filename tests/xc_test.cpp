@@ -420,14 +420,14 @@ TEST(XcTest, EmptySlabIsNoOp) {
 
 // === libxc 接入管线（BL-gga-01 / ADR-0031）：同一 LDA 场的 C 库来源 ==========================
 //
-// 三条硬门：① C++ libxc == Python libxc（同源 5.2.3，判据 LIBXC_GOLDEN_TOL）
+// 三条硬门：① C++ libxc == Python libxc（同源 7.2.1，判据 LIBXC_GOLDEN_TOL）
 //           ② C++ libxc == C++ 硬编码 PZ（同一 PZ81 参数化，判据 LIBXC_PZ_TOL）
 //           ③ 锚点/阈值/逐点局部性/缓冲复用（libxc 路径自己的分支语义）。
 //
 // **前提勘误（ADR-0050 A1.2 / ADR-0051 D5）**：原判据的前提是「C++ 与 Python 调同一个
-// ``libxc.so.9`` ⇒ 逐点逐位相同（留 1e-15）」。该前提已失效：C++ 侧是 conda **源码构建**的
-// libxc 5.2.3（ADR-0051 D5），Python 侧 golden 由另一份构建生成 ⇒ 两侧 libm/向量化不同，
-// 逐位相同不再有保证。故判据一律改为 house norm 相对界 ``max|Δ| / max(1, max|expect|)``。
+// ``libxc.so.15`` ⇒ 逐点逐位相同（留 1e-15）」。该前提对**跨构建**（CI 的源码构建 vs 生成
+// golden 的那份构建：glibc/libm 不同，ADR-0051 D5）不成立 ⇒ 两侧 libm/向量化不同，逐位相同
+// 无保证。故判据一律用 house norm 相对界 ``max|Δ| / max(1, max|expect|)``。
 // **这是跨构建差异、不是归约序差异 ⇒ serial 与 MPI 档同值**（A1.2 第三条账，不接
 // ``adm_test::select_tol`` 分档）。
 

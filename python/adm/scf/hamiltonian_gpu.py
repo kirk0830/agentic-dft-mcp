@@ -2,8 +2,8 @@
 
 ``planewave_gpu.py`` 是 FFT 原语的 GPU 版；本模块是**算符作用**原语的 GPU 版：不组装
 ``ng × ng`` 稠密哈密顿量，直接把 ``H`` 作用在波函数系数上（``O(ng)`` 存储、逐 G/逐带并行）。
-稠密路径（``run_scf._calc_hamiltonian`` + ``eigh``）仍是默认，本模块是 **opt-in 的独立新增**：
-``run_scf`` / ``planewave.py`` / ``kb.py`` 一行都不改，numpy 基线逐位不变。
+稠密路径（``driver._calc_hamiltonian`` + ``eigh``）仍是默认，本模块是 **opt-in 的独立新增**：
+``run`` / ``planewave.py`` / ``kb.py`` 一行都不改，numpy 基线逐位不变。
 
 稠密契约（验证基准，权威）：``H = diag(kinetic) + V(G_i − G_j) + H_KB[i,j]``，其中
 ``kinetic = |G+k|²/2``（Hartree）、``V`` 是 ``potential_g`` 按 G 差矢索引、``H_KB`` 来自
@@ -39,7 +39,7 @@
 
 单位：Hartree / Bohr（RULES §5）；系数是球内平面波系数（``Σ_G|c_G|² = 1`` 的归一由调用方负责，
 本模块只做线性作用）。批量布局 ``(nbands, ng)``（末维 = 球内平面波），也接受一维 ``(ng,)``
-单带。**不做**迭代对角化（Davidson/CG）、``run_scf`` 的 GPU 集成、``eigh``——那是后续卡。
+单带。**不做**迭代对角化（Davidson/CG）、``run`` 的 GPU 集成、``eigh``——那是后续卡。
 """
 
 from __future__ import annotations
@@ -206,7 +206,7 @@ def hpsi_potential(coefficients, potential_g, sphere_index, grid_shape):
 
     scatter 球内系数到全网格 → ``u(r) = Σ_G ψ_G e^{iG·r}`` → 乘 ``V(r) = FFT⁻¹[potential_g]``
     → FFT 回 G → gather 球内。等价于稠密 ``V(G_i−G_j)@ψ``（**循环**卷积口径与
-    ``run_scf._calc_potential_matrix`` 的 ``mod grid_shape`` 相同；padded 网格保证
+    ``driver._calc_potential_matrix`` 的 ``mod grid_shape`` 相同；padded 网格保证
     ``|G_i−G_j| ≤ 2G_max`` 不折叠）。k 相位在 V 的作用中消去（V 周期，见模块文档）。
 
     Args
@@ -236,38 +236,30 @@ def hpsi_potential(coefficients, potential_g, sphere_index, grid_shape):
     return result[0] if single else result
 
 
-def hpsi_kb(coefficients, kb_projectors, kb_coupling_blocks, kb_coupling_offsets, volume):
-    """KB 非局域项（矩阵自由 GEMV）：``(1/volume)·P·(C·(P†ψ))``，**Dij 分块施加**。
+def _as_becp_input(cupy, becp_input, nbands: int, rank: int):
+    """注入的 becp 规整成 ``(nbands, rank)``（单带时接受 ``(rank,)``）；形状不符抛 ``ValueError``。
 
-    耦合消费形态沿 25f-4（ADR-0055 D2）span-of-spans 契约的 cupy 落点：``C`` 不物化为 rank²
-    全矩阵，只有 ntyp 个逐物种块 ``D_κ``（块列偏移前缀和给出跨块外恒 0 的零项不物化）。
-
-    ``P†ψ`` 与 ``P·x`` 各是一次 GEMV（``(rank, ng)@(ng, nbands)`` / ``(ng, rank)@(rank, nbands)``），
-    分块施加按块做 ``D_κ·becp_κ`` 再按完整 target 序一次 ``P·x``；存储是 ``O(ng·rank + Σ rank_κ²)``，
-    **不构造 ng×ng**。与稠密 ``kb_matrix@ψ`` 同物理（逐原子相位已在 ``P`` 里，``1/volume`` 与
-    ``calc_kb_operator`` 相同）。
-
-    Args
-        coefficients: (nbands, ng) 或 (ng,) 球内系数。
-        kb_projectors: (ng, rank) ``calc_kb_factorization`` 的 ``projectors``。
-        kb_coupling_blocks: 逐物种耦合块序列（每块 ``(rank_κ, rank_κ)``，cupy 或 numpy）。
-        kb_coupling_offsets: 块列偏移前缀和（长 nblocks+1，首 0、末 rank、首尾相接）。
-        volume: 晶胞体积（Bohr³）。
-
-    Returns
-        与 ``coefficients`` 同形（cupy）。
-
-    Raises
-        ValueError: 投影子形状不符或块偏移/块长不自洽（禁静默错位）。
+    与 numpy :func:`adm.scf.hamiltonian._as_becp_input` 同契约同文案（数据存在性单维分派，无布尔
+    旗标）：``None`` = 内部算 ``P†ψ``；给出数组 = 注入（跳过 ``P†ψ`` GEMV）。
     """
-    cupy = _import_cupy()
-    batch, single = _as_batch(cupy, coefficients)
-    projectors = cupy.asarray(kb_projectors)
-    if projectors.ndim != 2 or projectors.shape[0] != batch.shape[1]:
+    values = cupy.asarray(becp_input)
+    if values.ndim == 1 and nbands == 1:
+        values = values[cupy.newaxis, :]
+    if values.shape != (nbands, rank):
         raise ValueError(
-            f"kb_projectors shape {projectors.shape} does not match ng {batch.shape[1]}"
+            f"becp_input shape {values.shape} != ({nbands}, {rank})（须为已算好的 becp，列序同 kb_projectors）"
         )
-    rank = int(projectors.shape[1])
+    return values
+
+
+def apply_kb_d_blocks_device(
+    cupy, overlaps, kb_coupling_blocks, kb_coupling_offsets, rank: int | None = None
+):
+    """逐物种耦合块施加 ``D·overlaps``（device，矩阵自由；与 numpy ``apply_kb_d_blocks`` 同代数）。
+
+    消费驻留扁平槽 ``rank_κ²`` 行主序块或 ``(rank_κ, rank_κ)`` 视图，按块列偏移前缀和逐块
+    ``projected[:, begin:stop] = overlaps[:, begin:stop] @ block.T``；禁物化全 ``rank×rank`` 矩阵。
+    """
     blocks = [cupy.asarray(block) for block in kb_coupling_blocks]
     offsets = [int(value) for value in kb_coupling_offsets]
     if len(offsets) != len(blocks) + 1 or not offsets or offsets[0] != 0:
@@ -282,12 +274,69 @@ def hpsi_kb(coefficients, kb_projectors, kb_coupling_blocks, kb_coupling_offsets
             raise ValueError(
                 f"kb_coupling_blocks[{index}] shape {block.shape} != ({width}, {width})"
             )
-    if offsets[-1] != rank:
+    if rank is not None and offsets[-1] != rank:
         raise ValueError(f"kb_coupling_offsets 末项 {offsets[-1]} != rank {rank}")
-    overlaps = batch @ projectors.conj()  # P†ψ：(nbands, rank)
     projected = cupy.empty_like(overlaps)
     for block, begin, stop in zip(blocks, offsets[:-1], offsets[1:]):
         projected[:, begin:stop] = overlaps[:, begin:stop] @ block.T
+    return projected
+
+
+def hpsi_kb(
+    coefficients,
+    kb_projectors,
+    kb_coupling_blocks,
+    kb_coupling_offsets,
+    volume,
+    becp_input=None,
+):
+    """KB 非局域项（矩阵自由 GEMV）：``(1/volume)·P·(C·(P†ψ))``，**Dij 分块施加**。
+
+    耦合消费形态沿 25f-4（ADR-0055 D2）span-of-spans 契约的 cupy 落点：``C`` 不物化为 rank²
+    全矩阵，只有 ntyp 个逐物种块 ``D_κ``（块列偏移前缀和给出跨块外恒 0 的零项不物化）。
+
+    ``P†ψ`` 与 ``P·x`` 各是一次 GEMV（``(rank, ng)@(ng, nbands)`` / ``(ng, rank)@(rank, nbands)``），
+    分块施加按块做 ``D_κ·becp_κ`` 再按完整 target 序一次 ``P·x``；存储是 ``O(ng·rank + Σ rank_κ²)``，
+    **不构造 ng×ng**。与稠密 ``kb_matrix@ψ`` 同物理（逐原子相位已在 ``P`` 里，``1/volume`` 与
+    ``calc_kb_operator`` 相同）。与 numpy :func:`adm.scf.hamiltonian.hpsi_kb_blocks` 同契约同算法
+    （逐块施加序、注入缝、``1/volume`` 只乘一次）。
+
+    ``becp_input`` 是**注入缝**（wave-18/A3 注入缝的 cupy 落点；盒局域路径 G6c 用它把实空间盒
+    投影 ``⟨β_i|ψ⟩`` 塞进既有收缩，``C·becp`` 与 ``P·x/Ω`` 两步一字不改）：``None`` = 内部计算
+    ``P†ψ``（默认路径不变）；给出（cupy 或 numpy）数组 = 注入，跳过 ``P†ψ`` GEMV。行为由数据存在性
+    单维导出（无布尔旗标）；形状非 ``(nbands, rank)``（单带一维入参除外）显式 ``ValueError``。
+
+    Args
+        coefficients: (nbands, ng) 或 (ng,) 球内系数。
+        kb_projectors: (ng, rank) ``calc_kb_factorization`` 的 ``projectors``。
+        kb_coupling_blocks: 逐物种耦合块序列（每块 ``(rank_κ, rank_κ)`` 或扁平 ``(rank_κ²,)``，
+            cupy 或 numpy）。
+        kb_coupling_offsets: 块列偏移前缀和（长 nblocks+1，首 0、末 rank、首尾相接）。
+        volume: 晶胞体积（Bohr³，``1/Ω`` 只在此乘一次）。
+        becp_input: (nbands, rank)（单带入参时也收 (rank,)）已算好的 becp，列序须与
+            ``kb_projectors`` 的列序一致（= ``AtomicRadialFlattenedMapping`` 的 KB 规范序）。
+
+    Returns
+        与 ``coefficients`` 同形（cupy）。
+
+    Raises
+        ValueError: 投影子形状不符、块偏移/块长不自洽或 ``becp_input`` 形状不符（禁静默错位）。
+    """
+    cupy = _import_cupy()
+    batch, single = _as_batch(cupy, coefficients)
+    projectors = cupy.asarray(kb_projectors)
+    if projectors.ndim != 2 or projectors.shape[0] != batch.shape[1]:
+        raise ValueError(
+            f"kb_projectors shape {projectors.shape} does not match ng {batch.shape[1]}"
+        )
+    rank = int(projectors.shape[1])
+    if becp_input is None:
+        overlaps = batch @ projectors.conj()  # P†ψ：(nbands, rank)
+    else:
+        overlaps = _as_becp_input(cupy, becp_input, int(batch.shape[0]), rank)
+    projected = apply_kb_d_blocks_device(
+        cupy, overlaps, kb_coupling_blocks, kb_coupling_offsets, rank=rank
+    )
     result = (projected @ projectors.T) / float(volume)  # P·x / volume
     return result[0] if single else result
 
@@ -306,7 +355,7 @@ def hpsi(
 
     ``H = diag(kinetic) + V(G_i−G_j) + H_KB``，三项分别由 :func:`hpsi_kinetic` /
     :func:`hpsi_potential` / :func:`hpsi_kb` 给出。等价于稠密
-    ``run_scf._calc_hamiltonian(...) @ ψ``，差别只在浮点舍入与求和结合律（实测相对 ~1e-15，
+    ``driver._calc_hamiltonian(...) @ ψ``，差别只在浮点舍入与求和结合律（实测相对 ~1e-15，
     见 ``tests/python/test_gpu_hpsi.py``）。
 
     Args

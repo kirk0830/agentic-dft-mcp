@@ -22,16 +22,37 @@ GPU_TARGETS = (
 )
 SERIAL_TARGETS_CUPY_MISSING = (
     "tests/python/test_mpi_session",
-    "tests/python/test_mpi_fft.py",
+    "tests/python/test_box_quadrature_mpi.py",
+    "tests/python/test_boxes_mpi.py",
+    "tests/python/test_box_rank_mpi.py",
+    "tests/python/test_box_strategies_mpi.py",
+    "tests/python/test_box_kb_mpi.py",
+    "tests/python/test_box_hpsi_mpi.py",
+    "tests/python/test_box_domain_mpi.py",
+    "tests/python/test_box_energy_mpi.py",
+    "tests/python/test_box_vloc_mpi.py",
+    "tests/python/test_box_fft_mpi.py",
+    "tests/python/test_point_stencil_mpi.py",
     "tests/python/test_gpu_session",
     "tests/python/test_mcp",
 )
 SERIAL_TARGETS_CUPY_PRESENT = (
     "tests/python/test_mpi_session",
-    "tests/python/test_mpi_fft.py",
+    "tests/python/test_box_quadrature_mpi.py",
+    "tests/python/test_boxes_mpi.py",
+    "tests/python/test_box_rank_mpi.py",
+    "tests/python/test_box_strategies_mpi.py",
+    "tests/python/test_box_kb_mpi.py",
+    "tests/python/test_box_hpsi_mpi.py",
+    "tests/python/test_box_domain_mpi.py",
+    "tests/python/test_box_energy_mpi.py",
+    "tests/python/test_box_vloc_mpi.py",
+    "tests/python/test_box_fft_mpi.py",
+    "tests/python/test_point_stencil_mpi.py",
     "tests/python/test_gpu_session",
     "tests/python/test_mcp",
     *GPU_TARGETS,
+    "tests/python/test_davidson/test_cupy_cross.py",
 )
 THREAD_ENV_KEYS = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")
 

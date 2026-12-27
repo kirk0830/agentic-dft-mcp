@@ -691,7 +691,8 @@ void free_chain_density(adm::CpuCalculationContext& scope, std::size_t ik,
                            scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                            scope.stick_columns_wave(), wfc_borrowed, occupation, scope.volume(),
                            rho_output, scope.slab_work(), scope.stick_work_wave(), scope.send_buf(),
-                           scope.recv_buf(), scope.plans_wave());
+                           scope.recv_buf(), scope.plans_wave(), scope.validate_taken_wave(),
+                           scope.validate_locals_wave(), scope.validate_counts_wave());
 }
 
 void free_chain_potential(adm::CpuCalculationContext& scope, std::span<const Complex> hartree,
@@ -703,7 +704,8 @@ void free_chain_potential(adm::CpuCalculationContext& scope, std::span<const Com
                              scope.stick_columns_density(), hartree, exchange_correlation, local,
                              potential_output, complex_scratch, g_scratch, scope.slab_work(),
                              scope.stick_work_density(), scope.send_buf(), scope.recv_buf(),
-                             scope.plans_density());
+                             scope.plans_density(), scope.validate_taken_density(),
+                             scope.validate_locals_density(), scope.validate_counts_density());
 }
 
 } // namespace
@@ -776,7 +778,8 @@ TEST(ContextFields, WrapperMatchesFreeChain) {
                        scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                        scope.stick_columns_density(), complex_field, free_g, scope.slab_work(),
                        scope.stick_work_density(), scope.send_buf(), scope.recv_buf(),
-                       scope.plans_density());
+                       scope.plans_density(), scope.validate_taken_density(),
+                       scope.validate_locals_density(), scope.validate_counts_density());
     EXPECT_EQ(compare_spans(wrapper_g, free_g).mismatches, 0U)
         << "context_grid_to_g 与自由链不逐位相等";
 
@@ -790,7 +793,8 @@ TEST(ContextFields, WrapperMatchesFreeChain) {
                        scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                        scope.stick_columns_density(), wrapper_g, free_grid, scope.slab_work(),
                        scope.stick_work_density(), scope.send_buf(), scope.recv_buf(),
-                       scope.plans_density());
+                       scope.plans_density(), scope.validate_taken_density(),
+                       scope.validate_locals_density(), scope.validate_counts_density());
     EXPECT_EQ(compare_spans(wrapper_grid, free_grid).mismatches, 0U)
         << "context_g_to_grid 与自由链不逐位相等";
 }
@@ -981,6 +985,8 @@ TEST(ContextFields, ZeroHotPathAlloc) {
         count_allocations([&] { adm::context_rho_from_wfc(scope, ik, wavefunction, occupation); });
     const std::size_t rho_chain_allocations = count_allocations(
         [&] { free_chain_density(scope, ik, wavefunction, occupation, free_density); });
+    EXPECT_EQ(rho_wrapper_allocations, 0U)
+        << "ρ 包装热路径分配 " << rho_wrapper_allocations << " ≠ 0（ADR-0079 D4 全零门）";
     EXPECT_EQ(rho_wrapper_allocations, rho_chain_allocations)
         << "ρ 包装热路径分配 " << rho_wrapper_allocations << " ≠ 基线 " << rho_chain_allocations;
 
@@ -994,6 +1000,8 @@ TEST(ContextFields, ZeroHotPathAlloc) {
         free_chain_potential(scope, scope.vh_g(), scope.vxc_grid(), scope.vloc_g(), free_potential,
                              free_complex_scratch, free_g_scratch);
     });
+    EXPECT_EQ(potential_wrapper_allocations, 0U)
+        << "potential 包装热路径分配 " << potential_wrapper_allocations << " ≠ 0（ADR-0079 D4）";
     EXPECT_EQ(potential_wrapper_allocations, potential_chain_allocations)
         << "potential 包装热路径分配 " << potential_wrapper_allocations << " ≠ 基线 "
         << potential_chain_allocations;
@@ -1008,8 +1016,11 @@ TEST(ContextFields, ZeroHotPathAlloc) {
                            scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                            scope.stick_columns_density(), scope.rho_complex(), free_g,
                            scope.slab_work(), scope.stick_work_density(), scope.send_buf(),
-                           scope.recv_buf(), scope.plans_density());
+                           scope.recv_buf(), scope.plans_density(), scope.validate_taken_density(),
+                           scope.validate_locals_density(), scope.validate_counts_density());
     });
+    EXPECT_EQ(forward_wrapper_allocations, 0U)
+        << "fft_grid_to_g 包装热路径分配 " << forward_wrapper_allocations << " ≠ 0（ADR-0079 D4）";
     EXPECT_EQ(forward_wrapper_allocations, forward_chain_allocations)
         << "fft_grid_to_g 包装热路径分配 " << forward_wrapper_allocations << " ≠ 基线 "
         << forward_chain_allocations;
@@ -1020,8 +1031,11 @@ TEST(ContextFields, ZeroHotPathAlloc) {
                            scope.ngrid_x(), scope.ngrid_y(), scope.ngrid_z(),
                            scope.stick_columns_density(), free_g, free_grid, scope.slab_work(),
                            scope.stick_work_density(), scope.send_buf(), scope.recv_buf(),
-                           scope.plans_density());
+                           scope.plans_density(), scope.validate_taken_density(),
+                           scope.validate_locals_density(), scope.validate_counts_density());
     });
+    EXPECT_EQ(backward_wrapper_allocations, 0U)
+        << "fft_g_to_grid 包装热路径分配 " << backward_wrapper_allocations << " ≠ 0（ADR-0079 D4）";
     EXPECT_EQ(backward_wrapper_allocations, backward_chain_allocations)
         << "fft_g_to_grid 包装热路径分配 " << backward_wrapper_allocations << " ≠ 基线 "
         << backward_chain_allocations;
@@ -1235,11 +1249,23 @@ TEST(ContextFields, ResidentScfStep) {
     for (std::size_t ik = 0; ik < scope.nk(); ++ik) {
         write_initial_guess(scope, ik, NBAND);
         std::array<bool, 8> converged{};
+        std::array<double, 8> residual_norms{};
         std::size_t niter = 0;
-        ASSERT_EQ(adm::context_eigensolve(scope, ik, NBAND, 1e-12, 200, EXPANSION_FACTOR, 0,
-                                          std::span<bool>(converged.data(), NBAND), niter),
-                  adm::DavidsonStatus::OK)
-            << "ik=" << ik;
+        // 合成算符（随机 KB 投影子/耦合）在带 1 上有一处残差平台（>1e-6）：旧判据静默返回
+        // OK，ADR-0083 D3 起如实返回 NOT_CONVERGED（结果仍是末轮最佳估计、带残差诊断）。
+        // 本测试只验驻留一步 SCF 流水线（ρ/势/往返），两种核结果态都合法。
+        const adm::DavidsonStatus first_status = adm::context_eigensolve(
+            scope, ik, NBAND, 1e-12, adm::DEFAULT_RESIDUAL_TOLERANCE, 200, EXPANSION_FACTOR, 0,
+            std::span<bool>(converged.data(), NBAND),
+            std::span<double>(residual_norms.data(), NBAND), niter);
+        ASSERT_TRUE(first_status == adm::DavidsonStatus::OK ||
+                    first_status == adm::DavidsonStatus::NOT_CONVERGED)
+            << "ik=" << ik << " status=" << static_cast<int>(first_status)
+            << " niter=" << niter << " residual[0]=" << residual_norms[0]
+            << " residual[1]=" << residual_norms[1];
+        for (std::size_t band = 0; band < NBAND; ++band) {
+            ASSERT_TRUE(std::isfinite(residual_norms[band]));
+        }
         first_evals.push_back(scope.evals(ik)[0]);
     }
 
@@ -1317,11 +1343,15 @@ TEST(ContextFields, ResidentScfStep) {
     // 再 eigensolve：势已由驻留栈更新，本征值必须改变且仍收敛。
     for (std::size_t ik = 0; ik < scope.nk(); ++ik) {
         std::array<bool, 8> converged{};
+        std::array<double, 8> residual_norms{};
         std::size_t niter = 0;
-        ASSERT_EQ(adm::context_eigensolve(scope, ik, NBAND, 1e-12, 200, EXPANSION_FACTOR, 0,
-                                          std::span<bool>(converged.data(), NBAND), niter),
-                  adm::DavidsonStatus::OK)
-            << "ik=" << ik;
+        const adm::DavidsonStatus second_status = adm::context_eigensolve(
+            scope, ik, NBAND, 1e-12, adm::DEFAULT_RESIDUAL_TOLERANCE, 200, EXPANSION_FACTOR, 0,
+            std::span<bool>(converged.data(), NBAND),
+            std::span<double>(residual_norms.data(), NBAND), niter);
+        ASSERT_TRUE(second_status == adm::DavidsonStatus::OK ||
+                    second_status == adm::DavidsonStatus::NOT_CONVERGED)
+            << "ik=" << ik << " status=" << static_cast<int>(second_status);
         EXPECT_GT(std::abs(scope.evals(ik)[0] - first_evals[ik]), 1e-6)
             << "ik=" << ik << " 更新势后本征值未改变";
     }
@@ -1475,4 +1505,69 @@ TEST(ContextFields, KbCouplingBlockLifecycleOnReentry) {
             EXPECT_EQ(value, 0.0);
         }
     }
+}
+
+// ============================================================================================
+// MS-C1（ADR-0033 增补 D2 残留清理）：prepare_kb 物种偏移不匹配显式抛错（失败时机提前）
+// ============================================================================================
+TEST(ContextFields, PrepareKbRejectsSpeciesRankMismatch) {
+    const std::vector<double> cubic = {8.0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 8.0};
+    const std::vector<double> k_cart = {0.0, 0.0, 0.0};
+    adm::CpuCalculationContext scope;
+    scope.init(1);
+    scope.setup(cubic, 1.0, k_cart);
+    scope.prepare_eigensolve(1, 2);
+    // 物种 0：2 原子 l={0,1}（块秩 8）；物种 1：1 原子 l={0,0,1}（块秩 5）；总秩 13。
+    const std::vector<int> flat = {0, 1, 0, 1, 0, 0, 1};
+    scope.prepare_kb(flat, 1);
+    const std::vector<int> species0 = {0, 1};
+    const std::vector<int> species1 = {0, 0, 1};
+    const std::vector<std::span<const int>> angular = {species0, species1};
+    const std::vector<std::size_t> radial_sizes = {4U, 4U};
+    const std::vector<std::uint8_t> presence = {0U, 0U};
+    const std::vector<std::int32_t> labels = {0, 0, 1};
+    scope.prepare_forces(3, angular, radial_sizes, presence, labels, 4.0);
+    ASSERT_EQ(scope.kb_c_block_offsets().back(), 13U);
+
+    // 物种划分不匹配（rank 1 != 物种列偏移总秩 13）⇒ prepare_kb 当场抛 std::invalid_argument
+    // （旧实现静默退化为单块，错误延后到 push_kb_c_block 的 require_bounds 才炸）。
+    const std::vector<int> mismatch = {0};
+    EXPECT_THROW(scope.prepare_kb(mismatch, 1), std::invalid_argument);
+    // 失败路径不动已备料状态：kb_rank 与逐物种块布局保持原样，正确块 push 仍可接受。
+    EXPECT_EQ(scope.kb_rank(), 13U);
+    EXPECT_EQ(scope.kb_c_block_count(), 2U);
+    EXPECT_EQ(scope.kb_c_block_offsets()[1], 8U);
+    EXPECT_EQ(scope.kb_c_block_offsets()[2], 13U);
+    std::vector<double> block0(64U, 0.0);
+    EXPECT_NO_THROW(scope.push_kb_c_block(0, block0));
+
+    // 匹配秩重入（多物种平铺 natom=1）不报错且保持逐物种块划分、内容清零（25f-4a 契约不变）。
+    EXPECT_NO_THROW(scope.prepare_kb(flat, 1));
+    EXPECT_EQ(scope.kb_c_block_count(), 2U);
+    EXPECT_EQ(scope.kb_c_block_offsets()[2], 13U);
+    for (const double value : scope.kb_c_block(0)) {
+        EXPECT_EQ(value, 0.0);
+    }
+}
+
+// nspecies==1 逐位退化：单物种 natom=2 的 `natom·Σ_l …` 秩与物种偏移匹配，行为不变。
+TEST(ContextFields, PrepareKbSingleSpeciesDegenerateUnchanged) {
+    const std::vector<double> cubic = {8.0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 8.0};
+    const std::vector<double> k_cart = {0.0, 0.0, 0.0};
+    adm::CpuCalculationContext scope;
+    scope.init(1);
+    scope.setup(cubic, 1.0, k_cart);
+    scope.prepare_eigensolve(1, 2);
+    const std::vector<int> angular_species = {0, 0, 1};
+    scope.prepare_kb(angular_species, 2);
+    ASSERT_EQ(scope.kb_rank(), 10U);
+    const std::vector<std::span<const int>> angular = {angular_species};
+    const std::vector<std::size_t> radial_sizes = {4U};
+    const std::vector<std::uint8_t> presence = {0U};
+    const std::vector<std::int32_t> labels = {0, 0};
+    scope.prepare_forces(2, angular, radial_sizes, presence, labels, 4.0);
+    EXPECT_NO_THROW(scope.prepare_kb(angular_species, 2));
+    EXPECT_EQ(scope.kb_rank(), 10U);
+    EXPECT_EQ(scope.kb_c_block_count(), 1U);
+    EXPECT_EQ(scope.kb_c_block_offsets()[1], 10U);
 }

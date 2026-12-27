@@ -1,4 +1,4 @@
-"""MCP tool 族：非热点数值原语（13 个，``adm.session`` 的 Python numpy 实现）。
+"""MCP tool 族：非热点数值原语（14 个，``adm.session`` 的 Python numpy 实现）。
 
 这些原语是 agent 逐轮编排的"胶水"：占据数、k 求和密度、能量装配、残差/收敛/混合、初猜与
 staging 填表。**薄包装**：公式在 ``adm.session._reduce`` / ``_staging`` / ``_warmstart`` 里，本层
@@ -18,6 +18,11 @@ from typing import Any
 
 import numpy as np
 
+from adm.scf.davidson import (
+    DEFAULT_ENERGY_TOLERANCE,
+    DEFAULT_MAX_ITERATIONS,
+    DEFAULT_RESIDUAL_TOLERANCE,
+)
 from adm.session import (
     accumulate_rho as reduce_accumulate_rho,
     calc_drho as reduce_calc_drho,
@@ -36,7 +41,7 @@ from adm.session import (
 )
 
 from ._metadata import INLINE_ELEMENT_LIMIT, hint_entries
-from ._values import prep_book, resolve_array
+from ._values import prep_book, resolve_array, resolve_channels, resolve_kweights, spin_energy_kwargs
 from ._wiring import (
     global_meta,
     status_block,
@@ -72,7 +77,7 @@ _HISTORY: dict[str, list] = {}
 #: 价密度循环变量的**两个**会话槽名。同名覆盖是 :class:`adm.mcp._values.ValueBook` 的特性，但
 #: ``calc_drho`` / ``mix_rho`` 要 ``ρ_in`` 与 ``ρ_out`` **同时在场**，故两者必须分名：
 #: ``accumulate_rho`` 产出 ``rho_out``，``mix_rho`` 产出下一代的 ``rho_in``（覆盖上一代输入，
-#: 与 ``run_scf`` 的循环变量同名同义）。``init_rho_from_atomic`` 的初始猜测就是第 1 代的 ``rho_in``。
+#: 与 ``run`` 的循环变量同名同义）。``init_rho_from_atomic`` 的初始猜测就是第 1 代的 ``rho_in``。
 RHO_IN = "rho_in"
 RHO_OUT = "rho_out"
 #: NLCC 芯密度的会话槽名：``init_rho_from_atomic`` 的就地出参（caller-owned 缓冲）→ 句柄，供
@@ -115,6 +120,7 @@ def calc_occupation(
 ) -> dict:
     """见 ``adm.session.calc_occupation``。"""
     session = session_of(session_id)
+    weights = resolve_kweights(kweights, session_id)
     spectra = None if evals_by_k is None else [
         np.asarray(values, dtype=np.float64).reshape(-1)
         for values in (
@@ -123,7 +129,7 @@ def calc_occupation(
     ]
     occupation, counts, fermi, entropy = reduce_calc_occupation(
         session,
-        np.asarray(resolve_array(kweights, session_id), dtype=np.float64).reshape(-1),
+        weights,
         float(n_electrons),
         float(sigma),
         spectra,
@@ -163,11 +169,12 @@ def accumulate_rho(
 ) -> dict:
     """见 ``adm.session.accumulate_rho``。"""
     session = session_of(session_id)
+    weights = resolve_kweights(kweights, session_id)
     accumulator = resolve_array(rho_grid, session_id)
     values = reduce_accumulate_rho(
         session,
         occupations_of(occupations_by_k),
-        np.asarray(resolve_array(kweights, session_id), dtype=np.float64).reshape(-1),
+        weights,
         None if accumulator is None else np.asarray(accumulator, dtype=np.float64),
     )
     reference = materialise(session_id, RHO_OUT, values)
@@ -181,7 +188,7 @@ def accumulate_rho(
         units="Bohr^-3",
         values=None,
         handles={**_handles_of(session, session_id), RHO_OUT: reference},
-        actions=("calc_drho", "calc_energy", "calc_vh_vloc_vxc", "inspect_field"),
+        actions=("calc_drho", "calc_density_residual_energy", "calc_energy", "calc_vh_vloc_vxc", "inspect_field"),
     )
     record["diagnostics"].update({"elements": int(np.asarray(values).size)})
     return record
@@ -200,28 +207,35 @@ def calc_energy(
     rho_core_grid: Any = None,
     exc_grid: Any = None,
     number_of_bands: Any = None,
+    strategy: str = "canonical", kb_strategy: str = "box_uniform",
+    wfc_by_channel: Any = None, evals_by_channel: Any = None, nspin: int = 1, vxc_grid: Any = None,
 ) -> dict:
-    """见 ``adm.session.calc_energy``。"""
+    """见 ``adm.session.calc_energy``（``strategy``/``kb_strategy`` 透传；``"box"`` Γ-only、``use_nlcc=False``、nspin=1 全门 / nspin=2 基本门）。
+
+    ``strategy="box"`` 的 ``nspin=2`` 基本门：``occupations_by_k`` / ``wfc_by_channel`` /
+    ``evals_by_channel`` 为 ``[ispin][ik]`` 嵌套（句柄或内联数组），``rho_val_grid`` /
+    ``rho_total_grid`` / ``vxc_grid`` 为 ``(npt, 2)``、``exc_grid`` 为 ``(npt,)``。
+    """
     session = session_of(session_id)
+    weights = resolve_kweights(kweights, session_id)
     counts = None if number_of_bands is None else [int(value) for value in number_of_bands]
-    val = resolve_array(rho_val_grid, session_id)
-    core = resolve_array(rho_core_grid, session_id)
-    total = resolve_array(rho_total_grid, session_id)
+    val, core, total = (resolve_array(arg, session_id) for arg in (rho_val_grid, rho_core_grid, rho_total_grid))
     # NLCC 的 XC 输入口径（``ρ_total = ρ_val + ρ_core``，芯**只**进 XC）：agent 手里是两份句柄，
     # 相加这一步没有单独的原语，故在边界按原语既定口径合成（无公式，只有「XC 输入 = 价 + 芯」）。
     if total is None and core is not None and val is not None:
         total = np.asarray(val, dtype=np.float64) + np.asarray(core, dtype=np.float64)
     terms = reduce_calc_energy(
         session,
-        occupations_of(occupations_by_k),
-        np.asarray(resolve_array(kweights, session_id), dtype=np.float64).reshape(-1),
+        occupations_of(occupations_by_k) if int(nspin) == 1 else resolve_channels(occupations_by_k, session_id),
+        weights,
         float(ewald_energy),
         float(entropy),
         float(smearing_sigma),
         rho_val_grid=val,
         rho_total_grid=total,
         exc_grid=resolve_array(exc_grid, session_id),
-        number_of_bands=counts,
+        number_of_bands=counts, strategy=strategy, kb_strategy=kb_strategy,
+        **spin_energy_kwargs(session_id, wfc_by_channel=wfc_by_channel, evals_by_channel=evals_by_channel, nspin=nspin, vxc_grid=vxc_grid),
     )
     record = tool_meta(
         "calc_energy",
@@ -259,7 +273,7 @@ def calc_drho(
         symbol="Δρ",
         units="",
         values={"drho": float(value)},
-        actions=("check_rho_e_conv", "mix_rho"),
+        actions=("check_rho_e_conv", "calc_density_residual_energy", "mix_rho"),
     )
 
 
@@ -355,14 +369,24 @@ def init_wfc(session_id: str, ik: int = 0, nband: int | None = None) -> dict:
 
 
 @wired
-def solve_warm(session_id: str, ik: int = 0, nband: int | None = None) -> dict:
-    """见 ``adm.session.solve_warm``（阈值的缺省由会话的 allocate 值给出）。"""
+def solve_warm(
+    session_id: str,
+    ik: int = 0,
+    nband: int | None = None,
+    energy_tolerance: float = DEFAULT_ENERGY_TOLERANCE,
+    residual_tolerance: float = DEFAULT_RESIDUAL_TOLERANCE,
+    max_eigen_iterations: int = DEFAULT_MAX_ITERATIONS,
+) -> dict:
+    """见 ``adm.session.solve_warm``（三个容差旋钮与 ``eigensolve`` 同源缺省，ADR-0083 D12）。"""
     session = session_of(session_id)
     band = int(session.nband) if not nband else int(nband)
-    evals, status, used_rr = warm_solve_warm(
+    evals, status, used_rr, converged, residual_norms, niter = warm_solve_warm(
         session,
         int(ik),
         nband=band,
+        energy_tolerance=float(energy_tolerance),
+        residual_tolerance=float(residual_tolerance),
+        max_iterations=int(max_eigen_iterations),
         expansion_factor=int(session.expansion_factor),
     )
     record = tool_meta(
@@ -376,7 +400,17 @@ def solve_warm(session_id: str, ik: int = 0, nband: int | None = None) -> dict:
         values={"evals": np.asarray(evals, dtype=np.float64), "used_rr_bypass": bool(used_rr)},
         actions=("calc_occupation", "inspect_field"),
     )
-    record["diagnostics"].update(status_block(status, ik=int(ik), nband=band))
+    record["diagnostics"].update(
+        status_block(
+            status,
+            ik=int(ik),
+            nband=band,
+            niter=int(niter),
+            converged_bands=int(np.count_nonzero(converged)),
+            converged_per_band=[bool(value) for value in np.asarray(converged).reshape(-1)],
+            residual_norms=[float(value) for value in np.asarray(residual_norms).reshape(-1)],
+        )
+    )
     return record
 
 

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <stdexcept>
 
 #include "adm/fft/fft_kernel.h"
 #include "adm/parallel/comm_ops.h"
@@ -66,7 +67,8 @@ void hpsi_potential(const CommunicationDomain& cd, const FftGridRankPartition& p
                     Buffer<std::complex<double>>& slab_work,
                     Buffer<std::complex<double>>& stick_work,
                     Buffer<std::complex<double>>& send_buf, Buffer<std::complex<double>>& recv_buf,
-                    const Buffer<fftw_plan>& plans) {
+                    const Buffer<fftw_plan>& plans, std::span<char> taken_scratch,
+                    std::span<std::size_t> locals_scratch, std::span<std::size_t> count_scratch) {
     const std::size_t npt_loc = part.nplane_local * ngrid_x * ngrid_y;
     const std::size_t ng = map.ngmax;
     assert(covers_bands(coefficients.size(), nband, ng) && "系数须为 (nband, ng) 行主序");
@@ -87,7 +89,8 @@ void hpsi_potential(const CommunicationDomain& cd, const FftGridRankPartition& p
         // 球内系数 → 网格（球外整列由 02 的 fft_g_to_grid 清零），再逆变换成 u_k(r)。
         fft_g_to_grid(cd, part, map, ngrid_x, ngrid_y, ngrid_z, stick_columns, band,
                       std::span<std::complex<double>>(slab_work.data(), slab_work.size()),
-                      slab_work, stick_work, send_buf, recv_buf, plans);
+                      slab_work, stick_work, send_buf, recv_buf, plans, taken_scratch,
+                      locals_scratch, count_scratch);
         // 实空间逐格点乘 V(r)：即 Σ_j V(G_i−G_j)ψ_j 的 FFT 等价式（u_k gauge，无 k 相位）。
         for (std::size_t index = 0; index < npt_loc; ++index) {
             slab_work.data()[index] *= potential_grid[index];
@@ -97,7 +100,7 @@ void hpsi_potential(const CommunicationDomain& cd, const FftGridRankPartition& p
         fft_grid_to_g(cd, part, map, ngrid_x, ngrid_y, ngrid_z, stick_columns,
                       std::span<const std::complex<double>>(slab_work.data(), slab_work.size()),
                       band_potential.subspan(0, ng), slab_work, stick_work, send_buf, recv_buf,
-                      plans);
+                      plans, taken_scratch, locals_scratch, count_scratch);
         for (std::size_t ig = 0; ig < ng; ++ig) {
             result[ib * ng + ig] += band_potential[ig];
         }
@@ -109,7 +112,8 @@ void hpsi_kb(const CommunicationDomain& cd, std::span<const std::complex<double>
              std::size_t kb_rank, std::span<const std::span<const double>> kb_coupling_blocks,
              std::span<const std::size_t> kb_coupling_offsets, double volume,
              std::span<std::complex<double>> result, std::span<std::complex<double>> kb_overlap,
-             std::span<std::complex<double>> kb_projected) {
+             std::span<std::complex<double>> kb_projected,
+             std::span<const std::complex<double>> becp_input) {
     assert(nband == 0 || coefficients.size() % nband == 0);
     const std::size_t ng = nband == 0 ? 0 : coefficients.size() / nband;
     assert(result.size() == coefficients.size() && "输出须与系数同形");
@@ -120,32 +124,61 @@ void hpsi_kb(const CommunicationDomain& cd, std::span<const std::complex<double>
     assert(kb_projected.size() >= kb_rank && "C·becp scratch 须至少 rank 长");
     assert(volume > 0.0 && "体积必须为正（1/Ω 只在 KB 项乘一次）");
 
+    // D9/D10：注入缝由 becp_input 数据存在性单维导出（空 = 内部计算；非空 = 注入）。
+    // 非法组合（非空但尺寸不符，含 kb_rank == 0 的非空输入）显式拒绝（运行时校验，release 生效）。
+    const bool inject_becp = !becp_input.empty();
+    if (inject_becp && becp_input.size() != nband * kb_rank) {
+        throw std::invalid_argument(
+            "hpsi_kb: becp_input 非空时须为 (nband, rank) 行主序（空 span = 内部计算 P†ψ）");
+    }
+
     // rank == 0（无投影子）与 nband == 0 都是"没有 KB 项"，两项都不必进循环。
     if (nband == 0 || kb_rank == 0) {
         return;
+    }
+
+    // rank 一致性可执行校验：注入缝是集合语义，各 rank 必须同为空/同非空（否则半集合 allreduce
+    // 死锁）。默认空路径上 sum_inject 恒 0（多一次 1 元素标量 allreduce，不改变任何数值）。
+    {
+        const std::int32_t local_inject = inject_becp ? 1 : 0;
+        std::int32_t sum_inject = 0;
+        allreduce(cd, &local_inject, &sum_inject, 1);
+        if (sum_inject != 0 && sum_inject != static_cast<std::int32_t>(cd.size())) {
+            throw std::runtime_error(
+                "hpsi_kb: 各 rank 的 becp_input 空/非空不一致（注入缝须全 rank 同一分支）");
+        }
     }
 
     const double inverse_volume = 1.0 / volume;
     for (std::size_t ib = 0; ib < nband; ++ib) {
         const std::complex<double>* band = coefficients.data() + ib * ng;
         std::complex<double>* band_out = result.data() + ib * ng;
-        // becp = P†ψ（(rank,)，逐带复用 scratch；conj 在 P 上是"ket 取 bra"的唯一正确位置）。
-        // G 分在各 rank ⇒ 这里先只累本 rank 的行（becp 的部分和），落在 kb_projected（归约 send）。
-        std::fill_n(kb_projected.data(), kb_rank, std::complex<double>{});
-        for (std::size_t ig = 0; ig < ng; ++ig) {
-            const std::complex<double>* projector_row = kb_projectors.data() + ig * kb_rank;
-            const std::complex<double> coefficient = band[ig];
-            for (std::size_t source = 0; source < kb_rank; ++source) {
-                kb_projected[source] += std::conj(projector_row[source]) * coefficient;
+        if (inject_becp) {
+            // 注入缝（ADR-0058 D1 Layer 4a）：调用方已给全局 becp ⇒ 跳过 P†ψ 与全归约（唯一通信）。
+            // 拷进 kb_overlap 保持「kb_overlap = 全归约后 becp」的既有输出语义（C·becp 仍从它读，
+            // stress/forces 链也照旧消费它）；C·becp 与 P·x/Ω 两步一字不改。
+            const std::complex<double>* injected = becp_input.data() + ib * kb_rank;
+            std::copy_n(injected, kb_rank, kb_overlap.data());
+        } else {
+            // becp = P†ψ（(rank,)，逐带复用 scratch；conj 在 P 上是"ket 取 bra"的唯一正确位置）。
+            // G 分在各 rank ⇒ 这里先只累本 rank 的行（becp 的部分和），落在 kb_projected（归约
+            // send）。
+            std::fill_n(kb_projected.data(), kb_rank, std::complex<double>{});
+            for (std::size_t ig = 0; ig < ng; ++ig) {
+                const std::complex<double>* projector_row = kb_projectors.data() + ig * kb_rank;
+                const std::complex<double> coefficient = band[ig];
+                for (std::size_t source = 0; source < kb_rank; ++source) {
+                    kb_projected[source] += std::conj(projector_row[source]) * coefficient;
+                }
             }
+            // 跨 rank 求和得全局 becp（唯一通信；size() == 1 时是平凡拷贝）。缺了它，每个 rank 只会
+            // 看到自己那几个 G 的部分和，KB 项系统性偏小/偏大。
+            allreduce(cd, kb_projected.data(), kb_overlap.data(), kb_rank);
         }
-        // 跨 rank 求和得全局 becp（唯一通信；size() == 1 时是平凡拷贝）。缺了它，每个 rank 只会
-        // 看到自己那几个 G 的部分和，KB 项系统性偏小/偏大。
-        allreduce(cd, kb_projected.data(), kb_overlap.data(), kb_rank);
         // x = C·becp：C 是 rank×rank 的耦合，夹在两个投影子之间（顺序不可换，见头文件）。
         // 25f-4：C 以逐物种块对角给出（跨物种块外恒 0）⇒ 按块做小 GEMV（块内 source 升序，
-        // 与全矩阵走法的有效累加序逐位一致）。归约后 becp 已搬到 kb_overlap，故这里可以安全地
-        // 覆盖 kb_projected（同一块 rank 长缓冲复用）。
+        // 与全矩阵走法的有效累加序逐位一致）。becp 在 kb_overlap，故这里可以安全地覆盖
+        // kb_projected（同一块 rank 长缓冲复用）。
         for (std::size_t kappa = 0; kappa < kb_coupling_blocks.size(); ++kappa) {
             const std::size_t begin = kb_coupling_offsets[kappa];
             const std::size_t block_rank = kb_coupling_offsets[kappa + 1U] - begin;
@@ -182,7 +215,8 @@ void hpsi(const CommunicationDomain& cd, const FftGridRankPartition& part,
           std::span<std::complex<double>> result, Buffer<std::complex<double>>& slab_work,
           Buffer<std::complex<double>>& stick_work, Buffer<std::complex<double>>& send_buf,
           Buffer<std::complex<double>>& recv_buf, const Buffer<fftw_plan>& plans,
-          std::span<std::complex<double>> band_potential,
+          std::span<char> taken_scratch, std::span<std::size_t> locals_scratch,
+          std::span<std::size_t> count_scratch, std::span<std::complex<double>> band_potential,
           std::span<std::complex<double>> kb_overlap,
           std::span<std::complex<double>> kb_projected) {
     assert(covers_bands(result.size(), nband, map.ngmax) && "输出须为 (nband, ngmax) 行主序");
@@ -198,7 +232,7 @@ void hpsi(const CommunicationDomain& cd, const FftGridRankPartition& part,
     hpsi_kinetic(coefficients, kinetic, nband, result);
     hpsi_potential(cd, part, map, ngrid_x, ngrid_y, ngrid_z, stick_columns, coefficients, nband,
                    potential_grid, result, band_potential, slab_work, stick_work, send_buf,
-                   recv_buf, plans);
+                   recv_buf, plans, taken_scratch, locals_scratch, count_scratch);
     hpsi_kb(cd, coefficients, nband, kb_projectors, kb_rank, kb_coupling_blocks,
             kb_coupling_offsets, volume, result, kb_overlap, kb_projected);
 }

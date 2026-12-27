@@ -11,62 +11,36 @@
 逆变换同口径）喂 C++，``V_g`` 喂 Python——两边乘的是**同一个** ``V(r)``（同一个 numpy 函数），
 故对照只差 C++ 3-pass FFT 与 pocketfft 的舍入。
 
-势的物理来源（生产装配 ``run_scf/_potential._assemble_potential`` 的三项）：
+势的物理来源（生产装配 ``driver/_potential._assemble_potential`` 的三项）：
 ``vloc`` = UPF PP_LOCAL（``calc_vloc``）、``vh`` = 4πρ/|G|²（初始原子赝密度 ``calc_rho_from_atomic``）、
 ``vxc`` = LDA-PZ 实空间 v_xc 的倒空间像。三份**分开**给（ML 注入粒度），另给合并的总势。
 
 索引序与分布（同 ``gen_rho_golden.py``）：Python 串行 reshape(nx,ny,nz) C 序 z 最快，C++ slab
-``[iz][iy][ix]`` x 最快，实空间量按存储序换序后按 rank 的 z 区间切 slab；倒空间量按
-``decompose_sticks`` 的本地系数序（本地棒升序 × iz）切片，测试侧只按 ``g_index_fft`` 读。
+``[iz][iy][ix]`` x 最快，实空间量按存储序换序后按 rank 的 z 区间切 slab；倒空间量按 T003
+本地系数序（本地棒升序 × iz）切片，测试侧只按 ``g_index_fft`` 读。划分数学消费生产侧串行
+镜像 ``adm.session._mpi.layout_math``（见 ``tools/golden_partition.py``）；golden 数值参考
+本身是串行 Python（与 rank 无关）。
 
-用法（每个 rank 数各跑一次；文件名后缀必须与 ``-n`` 一致）::
+用法（纯串行，一次生成全部 P 与全部用例；``planewave_mpi`` 已按 ADR-0061 退休）::
 
-    for P in 1 2 4; do
-      micromamba run -n abk-mpi mpiexec -n $P python tools/gen_hpsi_golden.py
-    done
+    micromamba run -n abk-py python tools/gen_hpsi_golden.py
 
 输出：``tests/data/hpsi/<case>_p<P>.txt``（``%.17g`` 落盘，可精确回读）。
 """
 
 from __future__ import annotations
 
-import importlib
 import sys
-import types
 from pathlib import Path
 
 import numpy as np
-from mpi4py import MPI
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
-
-
-def _load_numeric_scf():
-    """导入 ``adm.scf`` 的**数值子模块**，跳过该包的 ``__init__``。
-
-    为什么：``adm/scf/__init__.py`` 把 SCF 驱动（run_scf / stress / occupation）一并导入，
-    而 ``occupation.py`` 用 ``scipy.optimize.brentq``（wave-4/04 引入），本脚本却必须在带
-    mpi4py 的解释器里跑（golden 要按 MPI 分布切系数）——该 env 没有 scipy，装包属共享环境
-    变更（禁）。本脚本只用 numpy 数值子模块（hamiltonian / potential / kb / planewave /
-    density），故登记一个只带 ``__path__`` 的轻量 ``adm.scf`` 包对象即可让 ``adm.scf.*``
-    正常解析；**不伪造任何数值**（scipy 只被 scf 驱动器用到，这里一概不碰）。
-    """
-    import adm
-
-    package_name = "adm.scf"
-    if package_name not in sys.modules:
-        package = types.ModuleType(package_name)
-        package.__path__ = [str(Path(adm.__file__).resolve().parent / "scf")]
-        package.__package__ = package_name
-        sys.modules[package_name] = package
-        setattr(adm, "scf", package)
-    return package_name
-
-
-_LOAD_SCF = _load_numeric_scf()
+sys.path.insert(0, str(REPO_ROOT / "tools"))
 
 from adm.io import read_upf  # noqa: E402
+from adm.scf import planewave as pw  # noqa: E402
 from adm.scf.density import calc_rho_from_atomic  # noqa: E402
 from adm.scf.hamiltonian import (  # noqa: E402
     calc_kb_factorization,
@@ -84,9 +58,7 @@ from adm.scf.potential import (  # noqa: E402
     calc_vhartree,
     calc_vloc,
 )
-
-pw = importlib.import_module(f"{_LOAD_SCF}.planewave")
-pwm = importlib.import_module(f"{_LOAD_SCF}.planewave_mpi")
+from golden_partition import slab_layout, stick_layout  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "hpsi"
 UPF_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"
@@ -235,7 +207,7 @@ def _potentials(pws, pseudopotential, atom_positions):
     return vloc_g, vh_g, vxc_g
 
 
-def run_case(name, cell_builder, cutoff, position_builder, wavevector, nband, store_dense, comm,
+def run_case(name, cell_builder, cutoff, position_builder, wavevector, nband, store_dense, nrank,
              pseudopotential):
     cell = np.asarray(cell_builder(), dtype=np.float64)
     atom_positions = np.asarray(position_builder(cell), dtype=np.float64)
@@ -248,9 +220,7 @@ def run_case(name, cell_builder, cutoff, position_builder, wavevector, nband, st
     )
     sphere = np.asarray(basis["sphere_index"], dtype=np.int64)
     ng_glb = int(sphere.size)
-    slab = pwm.decompose_slab(ngrid, comm)
     pws_k = dict(pws, sphere_index=sphere, ng=ng_glb)
-    sticks = pwm.decompose_sticks(pws_k, comm)
 
     # 势：三份 + 合并（同一个 V(G) 两路产出：V_g 喂 Python，V(r) 喂 C++）
     vloc_g, vh_g, vxc_g = _potentials(pws, pseudopotential, atom_positions)
@@ -307,47 +277,51 @@ def run_case(name, cell_builder, cutoff, position_builder, wavevector, nband, st
         dense = dense + np.asarray(total_g)[flat].reshape(ng_glb, ng_glb)
         dense_error = float(np.max(np.abs(dense @ wavefunction.T - reference["hpsi"].T)))
 
-    tables = _local_tables(pws_k, sticks)
-    selection = tables["g_index_glb"]
-    npt_plane = slab["npt_plane"]
-    local_plane = slice(
-        slab["zstart_loc"] * npt_plane,
-        (slab["zstart_loc"] + slab["nplane_loc"]) * npt_plane,
-    )
-    item = {
-        "npt_loc": int(slab["npt_loc"]),
-        "ng": int(sticks["ng"]),
-        "g_index_fft": np.asarray(tables["g_index_fft"], dtype=np.int64),
-        "g_index_glb": np.asarray(selection, dtype=np.int64),
-        "g_shifted": np.ascontiguousarray(np.asarray(basis["gk_cart"])[selection]),
-        "coefficients": np.ascontiguousarray(wavefunction[:, selection]),
-        "potential_grid": np.ascontiguousarray(potential_grid[local_plane]),
-        "potential_terms": [np.ascontiguousarray(term[local_plane]) for term in potential_terms],
-        "projectors": np.ascontiguousarray(projectors[selection]),
-        "channel_coupling": channel_coupling,
-        "kb_rank": kb_rank,
-    }
-    for key, values in reference.items():
-        item[f"out_{key}"] = np.ascontiguousarray(np.asarray(values)[:, selection])
-    payload = {"owner": np.asarray(sticks["owner"], dtype=np.int64),
-               "ranks": comm.gather(item, root=0)}
-    comm.Barrier()
-    if comm.Get_rank() != 0:
-        return 0
+    ranks = []
+    for irank in range(nrank):
+        slab = slab_layout(ngrid, nrank, irank)
+        sticks = stick_layout(pws_k, nrank, irank)
+        tables = _local_tables(pws_k, sticks)
+        selection = tables["g_index_glb"]
+        npt_plane = slab["npt_plane"]
+        local_plane = slice(
+            slab["zstart_loc"] * npt_plane,
+            (slab["zstart_loc"] + slab["nplane_loc"]) * npt_plane,
+        )
+        item = {
+            "npt_loc": int(slab["npt_loc"]),
+            "ng": int(sticks["ng"]),
+            "g_index_fft": np.asarray(tables["g_index_fft"], dtype=np.int64),
+            "g_index_glb": np.asarray(selection, dtype=np.int64),
+            "g_shifted": np.ascontiguousarray(np.asarray(basis["gk_cart"])[selection]),
+            "coefficients": np.ascontiguousarray(wavefunction[:, selection]),
+            "potential_grid": np.ascontiguousarray(potential_grid[local_plane]),
+            "potential_terms": [
+                np.ascontiguousarray(term[local_plane]) for term in potential_terms
+            ],
+            "projectors": np.ascontiguousarray(projectors[selection]),
+            "channel_coupling": channel_coupling,
+            "kb_rank": kb_rank,
+        }
+        for key, values in reference.items():
+            item[f"out_{key}"] = np.ascontiguousarray(np.asarray(values)[:, selection])
+        ranks.append(item)
 
+    slab0 = slab_layout(ngrid, nrank, 0)
     stick_len, stick_columns = _sticks_layout(pws_k)
-    active = np.flatnonzero(payload["owner"] >= 0)
+    owner = np.asarray(stick_layout(pws_k, nrank, 0)["owner"], dtype=np.int64)
+    active = np.flatnonzero(owner >= 0)
     lines = [
         "version 1",
         f"case {name}",
         "reference python_hpsi",
         "ngrid {} {} {}".format(*ngrid),
-        f"nrank {slab['nrank']}",
+        f"nrank {nrank}",
         f"ns_total {stick_len.size}",
         "stick_len " + _format_int(stick_len),
         "stick_columns " + _format_int(stick_columns),
-        "owner " + _format_int(payload["owner"][active]),
-        "nplane " + _format_int(slab["nplane"]),
+        "owner " + _format_int(owner[active]),
+        "nplane " + _format_int(slab0["nplane"]),
         f"volume {volume:.17g}",
         f"nband {nband}",
         f"ng_global {ng_glb}",
@@ -358,7 +332,7 @@ def run_case(name, cell_builder, cutoff, position_builder, wavevector, nband, st
         lines.append(f"dense_matrix {dense.size} " + _format_complex(dense))
         lines.append(f"wavefunction {wavefunction.size} " + _format_complex(wavefunction))
         print(f"{name}: 稠密 H@ψ 与 Python hpsi 的最大差 {dense_error:.3e}", flush=True)
-    for rank, entry in enumerate(payload["ranks"]):
+    for rank, entry in enumerate(ranks):
         lines.append(f"rank {rank}")
         lines.append(f"npt_loc {entry['npt_loc']}")
         lines.append(f"ng {entry['ng']}")
@@ -389,28 +363,27 @@ def run_case(name, cell_builder, cutoff, position_builder, wavevector, nband, st
             lines.append(f"out_{key} {values.size} " + _format_complex(values))
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    path = OUTPUT_DIR / f"{name}_p{comm.Get_size()}.txt"
+    path = OUTPUT_DIR / f"{name}_p{nrank}.txt"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"wrote {path.relative_to(REPO_ROOT)}", flush=True)
     return 0
 
 
 def main():
-    comm = MPI.COMM_WORLD
     pseudopotential = _read_pseudopotential()
     for name, cell_builder, cutoff, position_builder, wavevector, nband, store_dense in CASES:
-        run_case(
-            name,
-            cell_builder,
-            cutoff,
-            position_builder,
-            wavevector,
-            nband,
-            store_dense,
-            comm,
-            pseudopotential,
-        )
-        comm.Barrier()
+        for nrank in (1, 2, 4):
+            run_case(
+                name,
+                cell_builder,
+                cutoff,
+                position_builder,
+                wavevector,
+                nband,
+                store_dense,
+                nrank,
+                pseudopotential,
+            )
     return 0
 
 

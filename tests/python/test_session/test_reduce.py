@@ -1,6 +1,6 @@
 """G1 归约原语门：k 求和密度 / 占据数 / 能量装配 / 残差-收敛-混合（ADR-0039 T5a）。
 
-数值契约以 ``run_scf``（冻结 oracle）为锚：§能量在自洽密度上复现其 ``energy_terms``（逐项对照，
+数值契约以 ``run``（冻结 oracle）为锚：§能量在自洽密度上复现其 ``energy_terms``（逐项对照，
 加和顺序由 import 的 privates 固定）；§占据数在 ``σ=0`` 复现固定整数占据、``σ>0`` 与手工 padding
 的 ``calc_occ_fermi_entropy`` 对照；§残差/收敛/混合与 ``_calc_drho``/``_check_convergence``/
 ``mix_rho`` 的解析式一致，且历史一律 caller-owned（返回值传递，不就地改）。
@@ -51,7 +51,7 @@ from si_fixtures import (
 
 ENERGY_TOL = 1e-6
 DENSITY_TOL = 1e-6
-#: 能量/密度归约 vs run_scf 的相对项（house norm ``atol + SCF_RTOL·|reference|``，卡 B ``assert_close``
+#: 能量/密度归约 vs run 的相对项（house norm ``atol + SCF_RTOL·|reference|``，卡 B ``assert_close``
 #: 同形；复用卡 B ``ORACLE_RTOL = 1e-6`` 同值，禁重复校准；与 rank 无关，不接 MPI 分档）。
 #: A1.7② 实测定档：本机 abk-py 归约链实测最坏 ``max|ΔE| = 3.93e-8`` @ scale 9.05（相对 4.3e-9）、
 #: ``max|Δρ| = 4.18e-8`` @ scale 1.22e-1（相对 3.4e-7）⇒ 选定 1e-6，裕度 27×~230×（≥3×）。
@@ -80,7 +80,7 @@ def _core_density(basis, pseudopotential, positions, volume):
 
 @pytest.fixture(scope="module")
 def si_energy(si_pseudopotential, si_basis, si_scf):
-    """以 run_scf 自洽密度起跳：驻留链一次本征 ⇒ 归约原语复现其能量/占据/密度。"""
+    """以 run 自洽密度起跳：驻留链一次本征 ⇒ 归约原语复现其能量/占据/密度。"""
     pseudopotential = si_pseudopotential
     session = Session()
     session.setup(SI_CELL_BOHR.ravel(), SI_CUTOFF_HARTREE, np.zeros((1, 3)))
@@ -106,13 +106,13 @@ def si_energy(si_pseudopotential, si_basis, si_scf):
         session, rho_val, [pseudopotential], SI_SPECIES_INDEX, SI_POSITIONS_BOHR, core_full
     )
     session.potential_grid()
-    session.rho_grid()[:] = gather_rows(rho_val, density_rows(session))
+    session.push_rho_grid(gather_rows(rho_val, density_rows(session)))
 
-    front = session.wfc(0)
-    front[:] = 0.0
+    front = np.zeros_like(np.asarray(session.wfc(0)))
     picks = np.argsort(np.asarray(session.kinetic(0)), kind="stable")[:SI_NBAND]
     front[np.arange(picks.size), picks] = 1.0 + 0.0j
-    status, converged, _niter = session.eigensolve(
+    session.push_wfc(0, front)
+    status, converged, _niter, _residual = session.eigensolve(
         0, SI_NBAND, EIGEN_TOL_TIGHT, 200, SI_EXPANSION, si_basis["ng"]
     )
     assert bool(np.all(np.asarray(converged)))
@@ -155,7 +155,7 @@ def si_energy(si_pseudopotential, si_basis, si_scf):
 # ---- 能量装配 ----------------------------------------------------------------------
 
 
-def test_energy_terms_match_run_scf(si_energy) -> None:
+def test_energy_terms_match_run(si_energy) -> None:
     energy = si_energy["energy"]
     reference = si_energy["scf"]["energy_terms"]
     assert set(reference).issubset(energy)
@@ -163,7 +163,7 @@ def test_energy_terms_match_run_scf(si_energy) -> None:
         assert np.isclose(energy[key], expected, rtol=SCF_RTOL, atol=ENERGY_TOL), key
 
 
-def test_total_and_free_energy_match_run_scf(si_energy) -> None:
+def test_total_and_free_energy_match_run(si_energy) -> None:
     energy = si_energy["energy"]
     scf = si_energy["scf"]
     assert np.isclose(energy["energy"], scf["energy"], rtol=SCF_RTOL, atol=ENERGY_TOL)

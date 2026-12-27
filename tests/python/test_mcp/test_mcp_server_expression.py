@@ -172,7 +172,7 @@ async def _measure(backend: str) -> dict:
         session_id = str(opened["context"]["session_id"])
         try:
             report = await bridge.call(
-                "run_scf_to_convergence",
+                "run_to_convergence",
                 session_id=session_id,
                 config=wire(raw),
                 use_nlcc=False,
@@ -376,6 +376,10 @@ def test_expression_tool_contract_and_session_status_view(backend: str) -> None:
         for key in METADATA_FIVE:
             assert key in item, f"{backend}: 项 {item['name']!r} 缺五要素键 {key!r}"
         assert item["units"] == "Hartree"
+        assert item["strategy"] == "reciprocal"
+        assert item["canonical"] == "reciprocal"
+        # 策略词表随注册表（wave-21/E4：kb 多两条小盒策略；其余默认项仍单 reciprocal）。
+        assert "reciprocal" in item["strategies"]
     assert "20c" in str(default_view["custom_kind_support"])
 
     # 编辑后的视图：去 KB ⇒ 非默认 + reference-composition 诊断。
@@ -396,6 +400,10 @@ def test_expression_tool_contract_and_session_status_view(backend: str) -> None:
     assert edit_record["context"]["backend"] == backend
     assert edit_record["data"]["is_default"] is False
     assert edit_record["data"]["names"] == NO_KB
+    for item in edit_record["data"]["items"]:
+        assert item["strategy"] == "reciprocal"
+        assert item["canonical"] == "reciprocal"
+        assert "reciprocal" in item["strategies"]
     actions = {entry["action"] for entry in edit_record["affordances"]}
     assert {"hpsi", "session_status"} <= actions
 

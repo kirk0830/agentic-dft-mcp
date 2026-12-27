@@ -78,13 +78,17 @@ def test_vxc_staging_flows_into_assembled_potential(si_staged) -> None:
     try:
         session.potential_grid()
         baseline = np.asarray(session.potential_grid_field()).copy()
-        vxc_view[5] = original + 1e-2
+        values = np.asarray(vxc_view).copy()
+        values[5] = original + 1e-2
+        session.push_vxc_grid(values)
         session.potential_grid()
         perturbed = np.asarray(session.potential_grid_field()).copy()
         assert not np.array_equal(perturbed, baseline)
         assert float(np.max(np.abs(perturbed - baseline))) > 1e-4
     finally:
-        vxc_view[5] = original
+        values = np.asarray(session.vxc_grid()).copy()
+        values[5] = original
+        session.push_vxc_grid(values)
         session.potential_grid()
 
 

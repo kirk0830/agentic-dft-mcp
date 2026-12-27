@@ -119,7 +119,7 @@ def test_never_materializes_ng_square(monkeypatch, si_case):
 
     monkeypatch.setattr(davidson_module, "np", probe)
     monkeypatch.setattr(rayleigh_ritz_module, "diagonalize", spy_diagonalize)
-    evals, psi, hpsi, niter, _ = davidson_module.davidson(
+    evals, psi, hpsi, niter, _converged, _residual = davidson_module.davidson(
         _closure(dense_h),
         _orthonormal_subspace(ng, NBANDS, 20250732),
         NBANDS,
@@ -157,7 +157,7 @@ def test_workspace_is_allocated_once(monkeypatch, si_case):
     nbase_x = 2 * NBANDS
     probe = _RecordingNumpy(np)
     monkeypatch.setattr(davidson_module, "np", probe)
-    _, _, _, niter, _ = davidson_module.davidson(
+    _, _, _, niter, _, _ = davidson_module.davidson(
         _closure(case["dense_h"]),
         _orthonormal_subspace(ng, NBANDS, 20250733),
         NBANDS,

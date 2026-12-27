@@ -410,6 +410,94 @@ NonlocalForceStatus calc_force_nonlocal(
     return NonlocalForceStatus::OK;
 }
 
+NonlocalForceStatus calc_force_nonlocal_box(
+    const CommunicationDomain& cd,
+    std::span<const std::span<const int>> angular_momenta_by_species,
+    std::span<const std::int32_t> species_index,
+    std::span<const std::size_t> species_column_offsets, double volume,
+    std::span<const std::span<const double>> kb_c_blocks, std::span<const double> occupations,
+    double kweight, std::span<const std::complex<double>> projection,
+    std::span<const std::complex<double>> gradient, std::span<double> force_result) {
+    // 盒求积的 A/u（W1 integrate_boxes）已是全盒 collective 全局量（allreduce 在 W1 核内，
+    // 与 calc_force_nonlocal 的两次 A/u 归约同一模式）；本核不再二次归约。
+    static_cast<void>(cd);
+    if (force_result.size() % 3 != 0) {
+        return NonlocalForceStatus::BAD_SHAPE;
+    }
+    const std::size_t natom = force_result.size() / 3;
+    const std::size_t nspecies = angular_momenta_by_species.size();
+    if (nspecies < 1U || species_column_offsets.size() != nspecies + 1U) {
+        return NonlocalForceStatus::BAD_SHAPE;
+    }
+    if (species_index.size() != 0U && species_index.size() != natom) {
+        return NonlocalForceStatus::BAD_SHAPE;
+    }
+    if (nspecies > 1U && species_index.size() != natom) {
+        return NonlocalForceStatus::BAD_SHAPE;
+    }
+    if (nspecies > 1U) {
+        for (const std::int32_t label : species_index) {
+            if (label < 0 || static_cast<std::size_t>(label) >= nspecies) {
+                return NonlocalForceStatus::BAD_SHAPE;
+            }
+        }
+    }
+    if (species_column_offsets[0] != 0U) {
+        return NonlocalForceStatus::BAD_SHAPE;
+    }
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        for (const int value : angular_momenta_by_species[kappa]) {
+            if (value < 0) {
+                return NonlocalForceStatus::BAD_VALUE;
+            }
+        }
+        std::size_t atoms = natom;
+        if (nspecies > 1U) {
+            atoms = 0U;
+            for (std::size_t atom = 0; atom < natom; ++atom) {
+                atoms += in_group(nspecies, species_index, atom, kappa) ? 1U : 0U;
+            }
+        }
+        const std::size_t expected = kb_column_rank(angular_momenta_by_species[kappa], atoms);
+        if (species_column_offsets[kappa + 1U] < species_column_offsets[kappa] ||
+            species_column_offsets[kappa + 1U] - species_column_offsets[kappa] != expected) {
+            return NonlocalForceStatus::BAD_SHAPE;
+        }
+    }
+    const std::size_t rank = species_column_offsets.back();
+    if (kb_c_blocks.size() != nspecies) {
+        return NonlocalForceStatus::BAD_SHAPE;
+    }
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        const std::size_t width =
+            species_column_offsets[kappa + 1U] - species_column_offsets[kappa];
+        if (kb_c_blocks[kappa].size() != width * width) {
+            return NonlocalForceStatus::BAD_SHAPE;
+        }
+        if (!finite_values(kb_c_blocks[kappa])) {
+            return NonlocalForceStatus::BAD_VALUE;
+        }
+    }
+    const std::size_t nband = occupations.size();
+    if (projection.size() != rank * nband || gradient.size() != 3U * rank * nband) {
+        return NonlocalForceStatus::BAD_SHAPE;
+    }
+    if (!is_finite(volume) || !(volume > 0.0) || !is_finite(kweight)) {
+        return NonlocalForceStatus::BAD_VALUE;
+    }
+    if (!finite_values(occupations) || !finite_complex(projection) || !finite_complex(gradient)) {
+        return NonlocalForceStatus::BAD_VALUE;
+    }
+    std::fill(force_result.begin(), force_result.end(), 0.0);
+    if (rank == 0U || nband == 0U) {
+        return NonlocalForceStatus::OK;
+    }
+    accumulate_nonlocal_force(angular_momenta_by_species, species_index, species_column_offsets,
+                              natom, nband, kweight / volume, occupations, kb_c_blocks, projection,
+                              gradient, force_result);
+    return NonlocalForceStatus::OK;
+}
+
 namespace {
 
 std::size_t group_size(std::size_t species_count, std::span<const std::int32_t> species_index,
@@ -482,37 +570,37 @@ void stage_real_slab(std::span<const double> slab,
 
 } // namespace
 
-ForcesStatus
-calc_forces(const CommunicationDomain& cd, const FftGridRankPartition& part,
-            const PlanewaveParallelMapping& map, std::size_t ngrid_x, std::size_t ngrid_y,
-            std::size_t ngrid_z, std::span<const std::int32_t> stick_columns,
-            std::span<const double, 9> reciprocal_lattice, std::span<const double> cell,
-            std::span<const double> atom_positions, std::span<const std::int32_t> species_index,
-            double volume, std::span<const double> rho_value_slab, std::span<const double> vxc_slab,
-            std::span<const std::span<const std::complex<double>>> vloc_form_factor_species,
-            std::span<const std::span<const std::complex<double>>> core_form_factor_species,
-            std::span<const std::uint8_t> nlcc_presence_by_species,
-            std::span<const std::span<const int>> angular_momenta_by_species,
-            std::span<const std::size_t> species_column_offsets,
-            std::span<const std::span<const std::complex<double>>> kb_p_by_k,
-            std::span<const std::span<const double>> kb_c_blocks, double cutoff_rho_hartree,
-            double alpha, std::span<const double> charges,
-            std::span<const std::span<const std::complex<double>>> wfc_bands_by_k,
-            std::span<const std::span<const double>> occupations_by_k,
-            std::span<const std::span<const double>> g_shifted_by_k,
-            std::span<const double> kweights, std::span<std::complex<double>> grid_scratch,
-            std::span<std::complex<double>> field_g, std::span<double> g_cart,
-            std::span<double> g_squared, std::span<double> kinetic,
-            Buffer<std::complex<double>>& slab_work, Buffer<std::complex<double>>& stick_work,
-            Buffer<std::complex<double>>& send_buf, Buffer<std::complex<double>>& recv_buf,
-            const Buffer<fftw_plan>& plans, std::span<double> force_work,
-            std::span<double> component, std::span<double> masked_positions,
-            std::span<double> ewald_g_cart, std::span<double> ewald_g_squared,
-            std::span<std::complex<double>> ewald_charge_structure_factor,
-            std::span<std::complex<double>> kb_projection_local,
-            std::span<std::complex<double>> kb_projection,
-            std::span<std::complex<double>> kb_gradient_local,
-            std::span<std::complex<double>> kb_gradient, std::span<double> force_result) {
+ForcesStatus calc_forces(
+    const CommunicationDomain& cd, const FftGridRankPartition& part,
+    const PlanewaveParallelMapping& map, std::size_t ngrid_x, std::size_t ngrid_y,
+    std::size_t ngrid_z, std::span<const std::int32_t> stick_columns,
+    std::span<const double, 9> reciprocal_lattice, std::span<const double> cell,
+    std::span<const double> atom_positions, std::span<const std::int32_t> species_index,
+    double volume, std::span<const double> rho_value_slab, std::span<const double> vxc_slab,
+    std::span<const std::span<const std::complex<double>>> vloc_form_factor_species,
+    std::span<const std::span<const std::complex<double>>> core_form_factor_species,
+    std::span<const std::uint8_t> nlcc_presence_by_species,
+    std::span<const std::span<const int>> angular_momenta_by_species,
+    std::span<const std::size_t> species_column_offsets,
+    std::span<const std::span<const std::complex<double>>> kb_p_by_k,
+    std::span<const std::span<const double>> kb_c_blocks, double cutoff_rho_hartree, double alpha,
+    std::span<const double> charges,
+    std::span<const std::span<const std::complex<double>>> wfc_bands_by_k,
+    std::span<const std::span<const double>> occupations_by_k,
+    std::span<const std::span<const double>> g_shifted_by_k, std::span<const double> kweights,
+    std::span<std::complex<double>> grid_scratch, std::span<std::complex<double>> field_g,
+    std::span<double> g_cart, std::span<double> g_squared, std::span<double> kinetic,
+    Buffer<std::complex<double>>& slab_work, Buffer<std::complex<double>>& stick_work,
+    Buffer<std::complex<double>>& send_buf, Buffer<std::complex<double>>& recv_buf,
+    const Buffer<fftw_plan>& plans, std::span<char> taken_scratch,
+    std::span<std::size_t> locals_scratch, std::span<std::size_t> count_scratch,
+    std::span<double> force_work, std::span<double> component, std::span<double> masked_positions,
+    std::span<double> ewald_g_cart, std::span<double> ewald_g_squared,
+    std::span<std::complex<double>> ewald_charge_structure_factor,
+    std::span<std::complex<double>> kb_projection_local,
+    std::span<std::complex<double>> kb_projection,
+    std::span<std::complex<double>> kb_gradient_local, std::span<std::complex<double>> kb_gradient,
+    std::span<double> force_result) {
     // ---- 契约校验：全部先于任何集合通信（各 rank 入参必须一致）。----
     if (atom_positions.size() % 3 != 0) {
         return ForcesStatus::BAD_SHAPE;
@@ -711,7 +799,8 @@ calc_forces(const CommunicationDomain& cd, const FftGridRankPartition& part,
     stage_real_slab(rho_value_slab, grid_scratch);
     fft_grid_to_g(cd, part, map, ngrid_x, ngrid_y, ngrid_z, stick_columns,
                   std::span<const std::complex<double>>(grid_scratch.data(), slab_count), field_g,
-                  slab_work, stick_work, send_buf, recv_buf, plans);
+                  slab_work, stick_work, send_buf, recv_buf, plans, taken_scratch, locals_scratch,
+                  count_scratch);
     for (std::size_t kappa = 0; kappa < n_vloc; ++kappa) {
         const std::size_t rows =
             copy_group_positions(atom_positions, n_vloc, species_index, kappa, masked_positions);
@@ -757,7 +846,8 @@ calc_forces(const CommunicationDomain& cd, const FftGridRankPartition& part,
         stage_real_slab(vxc_slab, grid_scratch);
         fft_grid_to_g(cd, part, map, ngrid_x, ngrid_y, ngrid_z, stick_columns,
                       std::span<const std::complex<double>>(grid_scratch.data(), slab_count),
-                      field_g, slab_work, stick_work, send_buf, recv_buf, plans);
+                      field_g, slab_work, stick_work, send_buf, recv_buf, plans, taken_scratch,
+                      locals_scratch, count_scratch);
         for (std::size_t kappa = 0; kappa < n_core; ++kappa) {
             if (nlcc_presence_by_species[kappa] == 0) {
                 continue;

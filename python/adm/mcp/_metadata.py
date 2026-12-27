@@ -56,6 +56,7 @@ STATUS_STRINGS: dict[str, dict[str, str]] = {
         "NOT_IMPLEMENTED": "not_implemented",
         "NOT_POSITIVE_DEFINITE": "not_positive_definite",
         "SOLVER_FAILED": "solver_failed",
+        "NOT_CONVERGED": "not_converged",
     },
     "RayleighRitzStatus": {
         "OK": "ok",
@@ -77,8 +78,11 @@ STATUS_STRINGS: dict[str, dict[str, str]] = {
 #: 非 OK 时的**占位返回值**口径（三轨不同，见 ``Session`` 类 docstring）：先判 status 再看数据。
 STATUS_PLACEHOLDERS: dict[str, str] = {
     "DavidsonStatus": (
-        "非 OK 时的返回不可信：threads/gpu 是内核写下的残留值（gpu 的秩亏护栏映射 "
-        "RANK_DEFICIENT + converged 全 False）；mpi 是形状正确的占位值（converged 全 False、niter=0）"
+        "OK 与 NOT_CONVERGED 都是有效结果态（NOT_CONVERGED = 达 max_iterations 仍有带未收敛，"
+        "如实暴露、末轮 Ritz 矢量已 accept，带 converged/residual_norms 诊断，ADR-0083 D3）；"
+        "其余非 OK 时的返回不可信：threads/gpu 是内核写下的残留值（gpu 的秩亏护栏映射 "
+        "RANK_DEFICIENT + converged 全 False）；mpi 是形状正确的占位值（converged 全 False、"
+        "niter=0、residual_norms 全 0）"
     ),
     "RayleighRitzStatus": (
         "非 OK 时 evals/evecs_all 不可信：mpi 给占位（evals 全 0、evecs_all 单位阵）；"
@@ -106,6 +110,50 @@ AFFORDANCES: dict[str, str] = {
     "allocate_potential": "分配三势分量驻留槽（vh_g / vloc_g / vxc_grid + scratch）",
     "allocate_forces": "分配力所需的逐物种 ragged 表与位置/电荷槽",
     "allocate_stress": "按 α 预分配应力 E 组 staging（Ewald 表按 α 定容量；须在力之后调用）",
+    "allocate_boxes": (
+        "构建小盒几何并一次性下推驻留槽（setup 期一次；set_positions_charges 后须重建）；"
+        "box_refine 的 s 是精度旋钮（代数收敛、永远到不了 1e-14、不是速度旋钮；缺省 s=1）"
+    ),
+    "init_box_cache": "setup 期一次构建并驻留 S1/S2 盒缓存表（物种径向样条 + 盒几何派生表；act 期纯 C++ 消费）",
+    "init_box_rank_plan": (
+        "setup 期一次构建并驻留盒→rank 划分计划（owned_range 划分 + 路由表；C++ 只消费，同值不重建）"
+    ),
+    "init_vloc_lr_g": (
+        "setup 链一次构建并驻留长程局域势 G 表 V_lr(G)（S1 v_sr 样条求积 + 结构因子；"
+        "positions/s1_key/vloc_g 指纹失效、同值不重算）"
+    ),
+    "quadratic_form_contract": (
+        "通用可分离算子 Q†DQ 二次型导数收缩（去算符语义；ncomp 支持 1/3/6，normalization 显式透传）"
+    ),
+    "quadratic_form_value": (
+        "通用可分离算子 Q†DQ 二次型能量（与导数收缩共享块/权重/normalization 契约）"
+    ),
+    "field_form_factor_force": (
+        "通用 G 空间形式因子力与能量（多子集 atom_indices 回写；normalization 显式透传）"
+    ),
+    "build_point_stencil": (
+        "G-A 任意点集紧凑 Lagrange 8 节点表构建与驻留（去算符语义：点集由笛卡尔坐标给出，"
+        "只驻留 (24·N,) 权 + (3·N,) 基下标，回 token + 精确 resident_bytes）"
+    ),
+    "point_stencil_tables": (
+        "显式读回驻留紧凑 stencil 表本体（weights (N,24) + base_index (N,3)；ADR-0056 数据面）"
+    ),
+    "stencil_gather_points": (
+        "G-A 点采样 W：波函数系数（经既有 G→网格 FFT）或网格场 → (nband, npoints) 点值"
+    ),
+    "stencil_scatter_points": (
+        "G-A 回散 Wᵀ：点值 → 网格增量或（scale 显式）精确伴随回 G 系数（可选点值/网格/系数）"
+    ),
+    "radial_basis_table": (
+        "G-B 通用径向/基函数值与 ∇_r 梯度表（径向数据 + 可选通道 l 列表；超截断严格 0）"
+    ),
+    "ensure_psinkr": (
+        "惰性触发当前 (ik, iband) 的实空间 ψ iFFT（同标签零 iFFT；wfc 变/换带/换 k 才重算）"
+    ),
+    "invalidate_psinkr": (
+        "显式作废 psinkr 块（threads 零拷视图就地改 wfc 后须调用；GPU 写点 "
+        "push_wfc/accept_wfc 自动脏事件已递增 wfc_version，显式作废仍可用；禁静默陈旧）"
+    ),
     "clean": "释放驻留缓冲与 FFT 计划（mpi 轨 server 仍活着，可重 setup）",
     # ---- 算符表达式（会话状态；ADR-0046 D2） ----
     "edit_operator_expression": (
@@ -147,14 +195,25 @@ AFFORDANCES: dict[str, str] = {
     "calc_occupation": "由 ε_nk 与 k 权算占据（Fermi-Dirac/展宽；决定电荷是否守恒）",
     "calc_energy": "装配总能/自由能分量表（收敛判据与报告都消费它）",
     "calc_drho": "本次与上次密度的差范数（收敛判据之一）",
+    "calc_density_residual_energy": (
+        "Δρ 的库仑能量型自洽误差 dr2（Hartree，未÷电子数；G=0 排除、不覆写驻留场）"
+        "——喂 get_davidson_conv_thr 的自适应阈值调度"
+    ),
+    "get_davidson_conv_thr": (
+        "自适应 Davidson 收敛阈（QE ethr 律，纯函数）：每代喂 dr2 得下一轮 eigensolve/solve_warm 的 "
+        "energy_tolerance（只收紧、floor 截断；复位用 anchor 显式表达；ethr_prev 由调用方跨轮持有）"
+    ),
     "check_rho_e_conv": "双判据收敛（drho < tol_drho 且 |ΔF| < tol_energy）",
     "mix_rho": "Pulay/线性混合出下一代密度（历史元素是引用，每代须用新数组）",
     # ---- 收敛后 ----
-    "forces": "解析 Hellmann-Feynman 力（AIMD/结构优化的驱动量；status 非 OK 不可信）",
+    "forces": (
+        "解析 Hellmann-Feynman 力（AIMD/结构优化的驱动量；status 非 OK 不可信；"
+        "ir-k 路力产出后须再调 symmetrize_forces——力投影必需，否则理想位假力；kernel 不自动投影）"
+    ),
     "calc_stress": "解析应力七分项（变胞优化/AIMD 的驱动量；与力共享驻留中间量）",
     "validate_forces_fd": "力 vs 全 SCF 能量导数中心差分比对（验证实现而非用于动力学）",
     "validate_stress_fd": "应力 vs 应变中心差分比对（验证实现而非用于变胞优化驱动）",
-    "run_scf_to_convergence": "一键跑收敛环（参考 oracle 路径；agent 自己想控每轮粒度时改逐原语编排）",
+    "run_to_convergence": "一键跑收敛环（参考 oracle 路径；agent 自己想控每轮粒度时改逐原语编排）",
     # ---- 性能理智面（ADR-0046 D5；wave-9/20d） ----
     "performance_report": (
         "读逐原语/逐算符项的调用数与耗时、transport 字节/通道、两轮拆分与矫正建议"
@@ -163,12 +222,68 @@ AFFORDANCES: dict[str, str] = {
     # ---- 备料（setup 之前的纯数据准备，无会话） ----
     "read_upf": "读赝势文件成赝势袋（径向表/投影子/NLCC/局域势；后续 setup 与填表的唯一来源）",
     "make_mp_kmesh": "由晶格与 k 网格尺寸枚举 MP k 点与权重（k_cart Bohr⁻¹）",
+    "calc_symmetry_ops": (
+        "空间群/磁群操作表探测的唯一入口（rotations/translations/逐 op time_reversal）；"
+        "nspin=2 磁群约化须在这里喂共线种子 magnetization（(natom,) μ_B）；"
+        "喂种子后的 ops 句柄喂 calc_ir_kpoints / symmetrize_rho_g / symmetrize_forces"
+    ),
+    "calc_ir_kpoints": (
+        "把完整 MP 网格按对称操作折叠成不可约 k（9 键 dict：kmesh/nk/nk_full/k_fractional/"
+        "k_cart/weights/orbit_sizes/mapping/n_ops_used）；weights Σw=1 喂各装配原语的 kweights，"
+        "nspin=2 磁群约化须先在 calc_symmetry_ops 喂共线种子 magnetization"
+    ),
     "generate_gbas_k": "按截断枚举每个 k 的 G 球（平面波基；决定 nband 容量与内存预算）",
     "estimate_nbands": "按电子数与展宽策略定带数（含容量守卫；setup 前必算）",
     "calc_vnn": "离子-离子 Ewald 静电能（总能的一个加项；备料期算一次）",
-    "symmetrize_rho_g": "把倒空间价密度投回空间群对称子空间（群平均；修偶数网格破缺，可写回驻留）",
+    "symmetrize_rho_g": (
+        "统一密度对称化（A (ρ_total,m) 对角基、逐通道 Θ character：total +1 / m (−1)^θ；"
+        "灰群容器 ⇒ m→0；修偶数网格对称破缺，nspin=1 可写回驻留 rho_g，nspin=2 total 写驻留、"
+        "m 回 caller-owned 槽；ir-k 轨迹非逐位）"
+    ),
+    "symmetrize_forces": (
+        "力投影必需（ir-k 路力产出后不投影会留理想位假力）；F_a←(1/N)Σ_g M_g^T F_{g(a)}；"
+        "nspin=2 公式不变仅 op 集换磁群（θ 不进 (★★)）；手动 tool 调用，kernel 不自动投影"
+    ),
     "grid_to_g": "实空间 → 倒空间正 FFT（1/npt 归一；密度进 Hartree 前的必经一步）",
     "g_to_grid": "倒空间 → 实空间逆 FFT（×npt；建势/取密度网格值）",
+    # ---- 通用网格原语（wave-21/W3；kernel 组） ----
+    "integrate_boxes": "格点无关的批量加权内积 ⟨f|g⟩ = Σ conj(f)·g·w（逐盒标量；归一化因子属算符层，本工具不含）",
+    "interpolate_grid": (
+        "周期均匀 3D 网格批量插值到目标点（值周期；复场可达；句柄可先建后复用，"
+        "不每次重建样条表）"
+    ),
+    "spectral_sum": (
+        "任意点集波函数取值 ψ_b(r_p)=Σ_G c_{b,G}·exp(+iG·r_p)（相位和热点核；无 1/√Ω，"
+        "G+k 行序由调用方给定）"
+    ),
+    "build_spherical_grid": (
+        "整球求积格点构造（Treutler-M4 简化变体 + Fejér-1 + Lebedev；r² 在组合层乘入；"
+        "setup 期一次构造、表可复用）"
+    ),
+    # ---- 盒原语（wave-22；kernel 组） ----
+    "upload_wave_to_boxes": (
+        "ψ_G (nband, ng) 上到盒自有格点 (nband, Σnb)（route 枚举单维分派；"
+        "spectral 仅 oracle/小例验证、禁生产；消费 setup 驻留 S2/stencil/NUFFT 表）"
+    ),
+    "accumulate_boxes_to_grid": (
+        "C3 返回耦合（W 的真离散伴随 Wᵀ）：盒值原地 += 累加进全局 C-order 网格并返回同一缓冲"
+        "（禁第二套 FFT，返回 G 由调用方消费既有 FFT 原语）"
+    ),
+    "box_fft_to_g": (
+        "盒局域 FFT 正变换：values (nbands, Σnb) → complex128 系数（消费 init_box_fft 驻留 plan，"
+        "重复 act 零重建）"
+    ),
+    "box_fft_g_to_boxes": (
+        "盒局域 FFT 逆变换：complex128 系数 (nbands, Σnb) → 盒格点值（与 box_fft_to_g 互逆）"
+    ),
+    "spread_g_to_boxes": (
+        "type-2 KB 窗 NUFFT：G 系数 (nbands, ng) → 盒点值 (nbands, Σnb)（kernel_width 在 setup 期"
+        "由 init_box_spectral 声明；容差档 w=8 ≤1e-8、w=12 ≤1e-12）"
+    ),
+    "gather_boxes_to_g": (
+        "type-1 KB 窗 NUFFT（spread 离散伴随，C2 返回耦合备选）：盒点值 → G 系数 (nbands, ng)"
+        "（kernel_width 由 init_box_spectral 声明）"
+    ),
 }
 
 #: 数据平面通用可供性（每条 metadata 都附，agent 无需记工具名即可继续探索）。

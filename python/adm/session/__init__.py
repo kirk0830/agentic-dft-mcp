@@ -23,12 +23,30 @@
   ``symmetrize_channels`` 逐通道群平均；MCP 面是 ``calc_symmetry_ops`` / ``symmetrize_rho_g``）。
 
 写点统一走 ``push_X``（threads = 零拷贝视图写 / MPI = scatterv / GPU = device 槽下发）。
-``run_scf`` 是冻结 oracle，不是产品入口（F-SEAM）。
+``run`` 是冻结 oracle，不是产品入口（F-SEAM）。
 """
 
 from ._atomic_radial_mapping import AtomicRadialFlattenedMapping
+from ._box_borrow import box_borrow_descriptor
+from ._box_cache import box_cache_descriptor, init_box_cache
+from ._box_coupling import accumulate_boxes_to_grid, upload_wave_to_boxes
+from ._box_fft import box_fft_descriptor, init_box_fft
+from ._box_spectral import box_spectral_descriptor, init_box_spectral
 from ._facade import Session
+from ._generic_contraction import (
+    field_form_factor_force,
+    quadratic_form_contract,
+    quadratic_form_value,
+)
 from ._layout import density_g_rows, density_rows, gather_rows, scatter_rows, wave_rows
+from ._point_stencil import (
+    build_point_stencil,
+    point_stencil_tables,
+    stencil_gather_points,
+    stencil_scatter_points,
+)
+from ._potential_group import potential_group_descriptor
+from ._psinkr import ensure_psinkr, invalidate_psinkr, psinkr_descriptor
 from ._prep import (
     calc_vnn,
     estimate_nbands,
@@ -38,15 +56,23 @@ from ._prep import (
 )
 from ._reduce import (
     accumulate_rho,
+    calc_density_residual_energy,
     calc_drho,
     calc_energy,
     calc_occupation,
     check_rho_e_conv,
     mix_rho,
 )
+from ._radial_basis import radial_basis_table
 from ._reference import reference_scf
 from ._stress import allocate_stress, calc_stress, init_stress_staging, stress_terms
-from ._symmetry import density_g_triples, symmetrize_channels
+from ._symmetry import (
+    CHANNEL_CHARACTERS,
+    CHARACTER_MAGNETIZATION,
+    CHARACTER_TOTAL,
+    density_g_triples,
+    symmetrize_channels,
+)
 from ._staging import (
     calc_vh_vloc_vxc,
     fill_forces_staging,
@@ -57,15 +83,25 @@ from ._staging import (
     set_positions_charges,
 )
 from ._threads import ThreadsSession
+from ._vloc_lr import init_vloc_lr_g, vloc_lr_g_descriptor
 from ._warmstart import WARM_START_RESIDUAL_NORM, init_wfc, solve_warm
 
 __all__ = [
     "AtomicRadialFlattenedMapping",
+    "CHANNEL_CHARACTERS",
+    "CHARACTER_MAGNETIZATION",
+    "CHARACTER_TOTAL",
     "Session",
     "ThreadsSession",
     "WARM_START_RESIDUAL_NORM",
+    "accumulate_boxes_to_grid",
     "accumulate_rho",
     "allocate_stress",
+    "box_borrow_descriptor",
+    "box_cache_descriptor",
+    "box_fft_descriptor",
+    "box_spectral_descriptor",
+    "calc_density_residual_energy",
     "calc_drho",
     "calc_energy",
     "calc_occupation",
@@ -76,18 +112,29 @@ __all__ = [
     "density_g_rows",
     "density_g_triples",
     "density_rows",
+    "ensure_psinkr",
+    "field_form_factor_force",
     "estimate_nbands",
     "fill_forces_staging",
     "gather_rows",
     "generate_gbas_k",
+    "init_box_cache",
+    "init_box_fft",
+    "init_box_spectral",
     "init_gplusk_ekin_kb",
     "init_kbproj_vloc_core_tables",
     "init_pwproj_tables",
     "init_rho_from_atomic",
     "init_stress_staging",
+    "init_vloc_lr_g",
     "init_wfc",
+    "invalidate_psinkr",
     "make_mp_kmesh",
     "mix_rho",
+    "potential_group_descriptor",
+    "psinkr_descriptor",
+    "quadratic_form_contract",
+    "quadratic_form_value",
     "read_upf",
     "reference_scf",
     "scatter_rows",
@@ -95,5 +142,12 @@ __all__ = [
     "solve_warm",
     "stress_terms",
     "symmetrize_channels",
+    "upload_wave_to_boxes",
+    "vloc_lr_g_descriptor",
     "wave_rows",
+    "radial_basis_table",
+    "build_point_stencil",
+    "point_stencil_tables",
+    "stencil_gather_points",
+    "stencil_scatter_points",
 ]

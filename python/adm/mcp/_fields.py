@@ -70,6 +70,8 @@ UNIT = "unit"
 PWPROJ_CHANNEL = "pwproj_channel"
 PWPROJ_RADIAL = "pwproj_radial"
 PWPROJ_P = "pwproj_p"
+#: 小盒几何组（wave-21/E3）：四张盒几何大数组（长度随盒数/点数；本地不可知 ⇒ 墙内不入 sizing）。
+BOX_GEOMETRY = "box_geometry"
 
 #: 三轨（与 ``Session(backend=...)`` 取值逐字相同）。
 THREADS = "threads"
@@ -78,7 +80,7 @@ GPU = "gpu"
 ALL_TRACKS = frozenset({THREADS, MPI, GPU})
 
 #: allocate 组（与 ``allocate_*`` 名字一一对应；``setup`` 组由 ``setup`` 分配）。
-GROUPS = ("setup", "eigensolve", "kb", "rho", "potential", "forces", "stress", "pwproj")
+GROUPS = ("setup", "eigensolve", "kb", "rho", "potential", "forces", "stress", "pwproj", "boxes")
 
 
 @dataclass(frozen=True)
@@ -202,6 +204,18 @@ FIELDS: dict[str, FieldSpec] = {
            "本征值（升序，最低带在前）", ("calc_occupation", "calc_energy", "solve_warm"),
            pushable=True, normalization="按带升序排列；非 OK 时三轨占位值不同（见 status 口径）",
            layout="逐 k 一维 (nband,)"),
+        # wave-22/B2b（ADR-0064 D6.4）：会话驻留惰性块 psinkr（S3 唯一随 SCF 变化的驻留对象）。
+        # owner = 驻留侧（threads context / mpi server 同 context / GPU device 惰性块
+        # `_gpu/psinkr.py`，wave-26/N2）。〔superseded by wave-26/N2，2026-12-23：旧
+        # 「GPU declare-unsupported」已随 N2 device 惰性块与三轨读取面实装作废。〕
+        # 〔wave-26/M1b，2026-12-23：backends 加 GPU 兑现 N2 余项①，读取面三轨已实装。〕
+        _f("psinkr", np.complex128, NPT, NONE, SPACE_REAL, "dimensionless", "eigensolve", "ψ_nk(r)",
+           "psinkr 惰性块：当前 (ik, iband) 的实空间波函数（从驻留 ψ_G 惰性 iFFT，逐 (n,k,"
+           "wfc_version) 刷新；缺省 ρ-padded 网格，与势组 V·ψ 乘积共格）",
+           ("ensure_psinkr", "invalidate_psinkr", "inspect_field"), pushable=True,
+           normalization="fft_g_to_grid 口径：Σ_G ψ_G·e^{iG·r}（**不除 √volume**；物理 ψ(r)=块/√Ω）",
+           layout="density 实空间 slab 布局（[iz][iy][ix]，x 最快；与 potential_grid_field 共格）",
+           backends=frozenset({THREADS, MPI, GPU})),
         # ---- kb 组 ---------------------------------------------------------------
         _f("kinetic", np.float64, NGW, KPOINT, SPACE_RECIPROCAL, "Hartree", "kb", "|G+k|²/2",
            "动能对角（同时是 Davidson/Teter 预条件器输入）", ("hpsi", "eigensolve"),
@@ -243,6 +257,14 @@ FIELDS: dict[str, FieldSpec] = {
         _f("vxc_g", np.complex128, NPT, NONE, SPACE_RECIPROCAL, "Hartree", "potential", "V_xc(G)",
            "倒空间 XC 势；assembly 内部中间量与结果共用槽（读前确认最近一次 assembly 意图）",
            ("potential_grid", "calc_stress"), layout=_SLAB_G),
+        # wave-22/B2b（ADR-0064 D6.5 / 设计问 5.1）：长程局域势 G 空间表（setup 一次驻留；
+        # V_lr(G) = vloc_g(G) − Σ_a e^{−iG·τ_a}·v̂_sr,κ(a)(G)；指纹 = positions/s1_key/vloc_g）。
+        # 〔wave-25/G6a：GPU 轨 device 建表（_gpu/box_vloc_act.py）＋act 直读 device 槽 ⇒ 三轨可达。〕
+        _f("vloc_lr_g", np.complex128, NPT, NONE, SPACE_RECIPROCAL, "Hartree", "potential", "V_lr(G)",
+           "长程局域势 G 空间表（范围分离：短程盒、长程倒空间；setup 一次构建驻留，指纹失效）",
+           ("init_vloc_lr_g", "inspect_field"), pushable=True,
+           normalization="V_lr(G)=vloc_g(G)−(1/Ω)Σ_a e^{−iG·τ_a}·v̂_sr,κ(a)(|G|)（Hartree；与 vloc_g 同口径）",
+           layout=_SLAB_G, backends=frozenset({THREADS, MPI, GPU})),
         # ---- forces 组 -----------------------------------------------------------
         _f("positions", np.float64, NATOM3, NONE, SPACE_REAL, "Bohr", "forces", "R_a",
            "离子笛卡尔位置（每离子步可重调）", ("forces", "set_positions_charges"), pushable=True,
@@ -289,6 +311,134 @@ FIELDS: dict[str, FieldSpec] = {
            normalization="4π(−i)^l·y_lm(Ĝ+k)·F_lζ(|G+k|)·e^{−i(G+k)·τ_a}；G+k=0 的 l≥1 列置零",
            layout="球内 (ng_w(ik), Σ_κ ncol_κ) C 连续；列块物种升序相接，块内 (l,ζ)→m→atom",
            backends=frozenset({THREADS, MPI, GPU})),
+        # ---- boxes 组（wave-21/E3 + wave-22/B1：盒几何驻留；五场三轨可达，余项 threads/mpi）----
+        # 大数组由 allocate_boxes 一次性下推调度器驻留槽（threads C++ context / mpi server）；
+        # 本表只做显式数据面登记（agent 用 inspect_field/push_field 读写盒数组，禁新造数据面）。
+        # 〔wave-22/B5-del：旧全局子集几何四场（全局展平下标 / 均匀求积权重 / 周期镜像偏移 /
+        # 盒格点 mask 采样）随其退役删去；盒自有格点五场见下。〕
+        # wave-22/B1（ADR-0064 D2）：盒自有格点五场（每盒独立原点/格距/尺寸；点坐标隐式，盒内
+        # C-order z 最快；盒点可越胞界）。
+        _f("box_grid_origin", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "Bohr",
+           "boxes", "o_a", "盒自有格点原点（每盒 (3,)：o_a = c_a − (n_a//2)·h_a，吸附到加密格点）",
+           ("allocate_boxes", "edit_operator_expression"), pushable=True,
+           normalization="c_a = floor(τ_a/h_a + 0.5)·h_a（half-up 吸附，确定性）",
+           layout="(nbox, 3) 行主序，盒升序（盒 = positions 行序）"),
+        _f("box_grid_spacing", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "Bohr",
+           "boxes", "h_a", "盒自有格点格距（每盒 (3,)；h_a = 全局 dx/s，s = 公度加密倍数缺省 1）",
+           ("allocate_boxes", "edit_operator_expression"), pushable=True,
+           normalization="s 是盒 ecutrho 相对全局的倍数（ADR-0064 D6.3 单一物理旋钮）",
+           layout="(nbox, 3) 行主序，盒升序"),
+        _f("box_grid_shape", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "dimensionless",
+           "boxes", "n_a", "盒自有格点尺寸（(nbox, 3)；每轴 ≥ 4 且 5-smooth，f64 精确保存整数语义）",
+           ("allocate_boxes", "edit_operator_expression"), pushable=True,
+           normalization="5-smooth（2·3·5）数是 setup 声明职责（核不猜尺寸）",
+           layout="(nbox, 3) 行主序，盒升序；点序盒内 C-order（z 最快）"),
+        _f("box_grid_weights", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "Bohr^3",
+           "boxes", "w_grid", "盒自有格点逐点求积权重（ΔV = hx·hy·hz，每盒常数；盒升序串联）",
+           ("allocate_boxes", "edit_operator_expression"), pushable=True,
+           normalization="逐点形态兼容 W1 求积核（Σnb = prod(n_a) 之和见 boxes_descriptor）",
+           layout="(Σnb,) 盒升序串联"),
+        _f("box_grid_mask", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "dimensionless",
+           "boxes", "m(r_grid)", "盒自有格点上的 Wang mask 采样（同一径向表/样条，setup 一次）",
+           ("allocate_boxes", "edit_operator_expression"), pushable=True,
+           normalization="build_mask 归一化 ∫m d³r = 1；r > rc 严格为 0",
+           layout="(Σnb,) 盒升序串联（盒内 C-order z 最快）"),
+        # wave-22/B6a-1a（ADR-0064 D6.5）：盒→rank 划分计划两场（f64 精确保存整数语义；只读驻留，
+        # 由 init_box_rank_plan 一次性下推；C++ 只消费，禁第二套计划推导/几何解码）。
+        _f("box_rank_ranges", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "dimensionless",
+           "boxes", "range_r", "盒→rank owned 区间表（每 rank [begin, stop)，无重叠无遗漏）",
+           ("init_box_rank_plan", "inspect_field"),
+           normalization="f64 精确保存整数语义（< 2^53）；连续均衡切段同 owned_range 语义",
+           layout="(nrank, 2) 行主序（首列 begin、次列 stop；rank 升序）",
+           backends=frozenset({THREADS, MPI})),
+        _f("box_rank_route", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "dimensionless",
+           "boxes", "route_b", "盒→rank 路由表（每盒 owner rank；与 owned 区间一致）",
+           ("init_box_rank_plan", "inspect_field"),
+           normalization="f64 精确保存整数语义（< 2^53）；route[b] = 含盒 b 的 rank",
+           layout="(nbox,) 盒升序（盒 = positions 行序）",
+           backends=frozenset({THREADS, MPI})),
+        # wave-22/B2a（ADR-0056 §11 / ADR-0064 D6.5）：S1/S2 盒缓存表五场（驻留侧 setup 一次构建；
+        # S1 物种径向样条 + S2 盒几何派生表；S3 act 场 ψ 永不缓存）。根号/行切分见 descriptor。
+        _f("box_beta_y_uniform", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "bohr^-3/2",
+           "boxes", "β·Y", "kb β·Y 盒表（uniform：S1 β 样条 × 实球谐于盒点；setup 一次驻留）",
+           ("init_box_cache", "inspect_field"), pushable=True,
+           normalization="**不折权重 w**（W1 integrate_boxes 自带权重，禁双乘）；行序 = 通道序 "
+                         "l 升序、ζ 升序 → m = −l..+l 升序",
+           layout="逐盒 (nrow_κ, npoint_b) 行主序相接（盒内点 C-order z 最快；偏移见 descriptor）",
+           backends=frozenset({THREADS, MPI, GPU})),
+        _f("box_beta_y_uniform_gradient", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE,
+           "bohr^-3/2/Bohr", "boxes", "∇β·Y",
+           "kb β·Y uniform Cartesian 梯度表（∂/∂r 于盒点；S1 β 样条解析导数 × 梯度球谐）",
+           ("init_box_cache", "inspect_field"), pushable=True,
+           normalization="**不折权重 w**；行序 = 3·table_row + component（table_row 同 uniform 值表）",
+           layout="逐盒 (3·nrow_κ, npoint_b) 行主序相接（与 box_beta_y_uniform 同盒切分）",
+           backends=frozenset({THREADS, MPI, GPU})),
+        _f("box_beta_y_spherical", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "bohr^-3/2",
+           "boxes", "β·Y_sph", "kb β·Y 球格点表（同式，格点换既有球格点两表；物种升序）",
+           ("init_box_cache", "inspect_field"), pushable=True,
+           normalization="**不折权重 w**；球格点权重 (r²·w_r)⊗w_ang 在既有 box_spherical_weights",
+           layout="逐物种 (nrow_κ, npoint_sph_κ) 行主序相接；未 setup 球格点 ⇒ 空",
+           backends=frozenset({THREADS, MPI, GPU})),
+        _f("box_short_values", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "Hartree",
+           "boxes", "v_sr(r_grid)", "v_sr 盒表（S1 v_sr = V_loc·m 样条在盒点半径求值；r > rc 为 0）",
+           ("init_box_cache", "inspect_field"), pushable=True,
+           normalization="v_sr,κ(r) = V_loc,κ(r)·m_κ(r)（Wang mask 乘积，非 erf 分离）",
+           layout="(Σnb,) 盒升序串联（盒内 C-order z 最快）",
+           backends=frozenset({THREADS, MPI, GPU})),
+        _f("box_short_gradient", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "Hartree/Bohr",
+           "boxes", "∇v_sr(r_grid)",
+           "v_sr 盒点空间梯度表（S1 样条解析导数 × unit；r > rc 或零半径点严格 0）",
+           ("init_box_cache", "inspect_field"), pushable=True,
+           normalization="∇_r v_sr(r_p − R_a) = (dv_sr/dr)(r_p)·unit_p（D4 固定锚相对位移）",
+           layout="(Σnb, 3) 点主序 flat[3·p + component]（component 0/1/2 = x/y/z）",
+           backends=frozenset({THREADS, MPI, GPU})),
+        _f("box_points", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "Bohr",
+           "boxes", "r_box", "固定盒点绝对坐标（ADR-0085 D4：分配代际内逐位不动；只读）",
+           ("init_box_cache", "inspect_field"),
+           normalization="Python 唯一生成（box_local_grid.grid_points）并驻留下推；禁 act 期重建",
+           layout="(Σnb, 3) 点主序（盒升序、盒内 C-order i3 最快；非正交平行六面体点集）",
+           backends=frozenset({THREADS, MPI, GPU})),
+        _f("box_upload_weights", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "dimensionless",
+           "boxes", "W_stencil", "上盒 stencil 权（每盒自有格点在 s 倍过采样网格上的 64 Hermite 权）",
+           ("init_box_cache", "inspect_field"), pushable=True,
+           normalization="与 W2 evaluate 共享 Hermite 基；列序 k = node_slot·8 + table_index",
+           layout="(Σnb·64,) 逐点 64 项（点序 = box_grid_* 同序）",
+           backends=frozenset({THREADS, MPI, GPU})),
+        _f("box_upload_offsets", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "dimensionless",
+           "boxes", "node_off", "上盒 stencil 节点偏移（W2 pad+wrap 表 C-order 偏移，含周期 wrap）",
+           ("init_box_cache", "inspect_field"), pushable=True,
+           normalization="f64 精确保存整数语义（< 2^53）；pad+wrap 表每轴 ngrid+1 节点",
+           layout="(Σnb·64,) 逐点 64 项（与 box_upload_weights 同列序）",
+           backends=frozenset({THREADS, MPI, GPU})),
+        # wave-22/B5a-sph（ADR-0064 D6.5）+ wave-39/W3I：球格点紧凑张量积 stencil 两场
+        # （kb box_spherical 的 ψ 上盒；球格点绝对坐标 center+r·dir；同一 stencil 网格）。
+        _f("spherical_upload_weights", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE,
+           "dimensionless", "boxes", "W_sph_stencil",
+           "球格点紧凑 stencil 权（每点 24 个一维 7 次 Lagrange 权，现场展开 8×8×8=512 项；"
+           "逐盒取该盒物种球格点切片）",
+           ("init_box_cache", "inspect_field"), pushable=True,
+           normalization="每点 [Lx(0..7), Ly(0..7), Lz(0..7)]，节点位移 −3..+4，内核乘序 (Lx·Ly)·Lz",
+           layout="(S·24,) 逐点 24 项（S = Σ_b npoint_sph_{κ(b)}；点序 = 球格点物种表原序）",
+           backends=frozenset({THREADS, MPI, GPU})),
+        _f("spherical_upload_offsets", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE,
+           "dimensionless", "boxes", "node_off_sph",
+           "球格点紧凑基格点下标（每点 [b0_x, b0_y, b0_z]，内核展开 8 邻点周期下标）",
+           ("init_box_cache", "inspect_field"), pushable=True,
+           normalization="f64 精确保存整数语义（< 2^53）；每轴 mod ngrid_axis 折回 [0, ngrid_axis)",
+           layout="(S·3,) 逐点 3 项（与 spherical_upload_weights 同点序）",
+           backends=frozenset({THREADS, MPI, GPU})),
+        # wave-21/E4（ADR-0062 K2）：球格点求积两表（box_spherical 策略；setup 期 W3
+        # build_spherical_grid 一次构造并下推驻留，r² 体积元在权重里）。
+        _f("box_spherical_points", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "Bohr",
+           "boxes", "r_sph", "球格点相对偏移表（相对原子中心，物种升序串联；r² 已在权重里）",
+           ("allocate_boxes", "edit_operator_expression"), pushable=True,
+           layout="(npoint_sph, 3) 物种升序串联；每物种点数见 boxes_descriptor.spherical_grid",
+           backends=frozenset({THREADS, MPI, GPU})),
+        _f("box_spherical_weights", np.float64, BOX_GEOMETRY, NONE, SPACE_TABLE, "Bohr^3",
+           "boxes", "w_sph", "球格点求积权重（含 Jacobian 与 r² 体积元；1D 权重和 ~5e-7 系统偏差）",
+           ("allocate_boxes", "edit_operator_expression"), pushable=True,
+           normalization="Treutler-M4 简化变体 + Fejér-1 + Lebedev（Σw = 4π）组合层乘 r²",
+           layout="(npoint_sph,) 物种升序串联", backends=frozenset({THREADS, MPI, GPU})),
         # ---- stress 组 -----------------------------------------------------------
         # 应力七项核（kinetic / nonlocal / hartree / xc / local / nlcc / ewald）的 E 组 staging：内容
         # 全由 Python 备料（init_stress_staging）填，核只读。GPU 轨的载体是 host staging
@@ -457,6 +607,7 @@ def describe_shape(spec: FieldSpec) -> str:
         PWPROJ_CHANNEL: "(nchan_κ,) 逐物种通道元数据（本地不可知）",
         PWPROJ_RADIAL: "(nchan_κ·nmesh_κ,) 逐物种 r·f 串联（本地不可知）",
         PWPROJ_P: "(ng_w(ik), Σ_κ ncol_κ)（列数驻留侧可知，本地不可知）",
+        BOX_GEOMETRY: "(n,) 盒几何大数组（长度随盒数/点数；本地不可知，见 boxes_descriptor）",
     }[spec.shape]
 
 

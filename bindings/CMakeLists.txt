@@ -32,7 +32,9 @@ pybind11_add_module(_core
   parallel.cpp
   pw.cpp
   binding_context.cpp
-  binding_kernels.cpp)
+  binding_kernels.cpp
+  binding_generic.cpp
+  math.cpp)
 target_link_libraries(_core PRIVATE adm_kernel::adm_kernel)
 target_include_directories(_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(_core PRIVATE -Wall -Wextra -Wpedantic -Werror)
@@ -42,7 +44,13 @@ set_target_properties(_core PROPERTIES
   LIBRARY_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/python/adm")
 
 # pytest 挂在 ctest 下：`ctest` 一并覆盖 Python 侧零拷贝/生命周期回归（RULES §7 测试栈）。
+# 口径与 `tools/run_python_tests.sh fast` 对齐（复用其阶段/串行组选择，不在 ctest 语境裸跑全量
+# spawn/MPI/GPU 用例）；随后补跑静态的 GPU 面同形测试（在 fast 的串行组内被排除，但无 GPU 依赖），
+# 使 ctest 与仓库根双口径都覆盖它。WORKING_DIRECTORY 保证相对路径（build-server/...、
+# tests/data/...）与仓库根运行一致。
 add_test(NAME python_bindings
-         COMMAND ${Python_EXECUTABLE} -m pytest "${PROJECT_SOURCE_DIR}/tests/python" -q)
+         COMMAND bash -c
+                 "\"${PROJECT_SOURCE_DIR}/tools/run_python_tests.sh\" fast && \"${Python_EXECUTABLE}\" -m pytest \"${PROJECT_SOURCE_DIR}/tests/python/test_gpu_session/test_gpu_method_surface.py\" -q"
+         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
 set_tests_properties(python_bindings PROPERTIES
-  ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python")
+  ENVIRONMENT "PYTHONPATH=${PROJECT_SOURCE_DIR}/python;ADM_PYTHON=${Python_EXECUTABLE}")

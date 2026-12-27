@@ -90,6 +90,9 @@ class WriteAccessors:
         return self._write("vxc_grid", None, values)
 
     def push_wfc(self, ik: int, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
+        from .._psinkr import bump_wfc_version  # noqa: PLC0415（避开模块级导入环）
+
+        bump_wfc_version(self, int(ik))
         return self._write("wfc", ik, values, rows=int(self.nband))
 
     def push_evals(self, ik: int, values: NDArray[np.float64]) -> NDArray[np.float64]:

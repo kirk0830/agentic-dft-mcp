@@ -82,16 +82,18 @@ def test_inherit_partition_keeps_smooth_owner():
     assert adm.parallel.is_fft_partition_valid(dense) is True
 
 
-def test_partition_tables_are_shared_memory():
-    """零拷贝：numpy 视图写入落在 C++ 划分表上，校验器立刻看到被破坏的状态。"""
+def test_partition_tables_are_read_only_shared_memory():
+    """零拷贝且只读（ADR-0072 D5）：视图 base 指回划分记录，就地写物理上被拒。"""
     part = adm.parallel.build_fft_partition_balanced([2, 2], 4, 1, 0)
     assert adm.parallel.is_fft_partition_valid(part) is True
 
     owner = part.stick_owner
     assert owner.base is part
-    owner[0] = 7  # 超出 rank 值域
-    assert int(part.stick_owner[0]) == 7
-    assert adm.parallel.is_fft_partition_valid(part) is False
+    assert owner.ctypes.data == part.stick_owner.ctypes.data  # 同一驻留 C++ 存储
+    assert owner.flags.writeable is False
+    with pytest.raises(ValueError):
+        owner[0] = 7
+    assert adm.parallel.is_fft_partition_valid(part) is True
 
 
 def test_partition_view_lifetime_is_tied_to_record():

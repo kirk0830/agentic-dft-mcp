@@ -103,17 +103,21 @@ def test_band_cache_writes_through_resident_views(si_pseudopotential) -> None:
 
         coefficients = np.zeros_like(np.asarray(session.wfc(0)))
         coefficients[0, 0] = 1.0 + 0.0j
-        session.hpsi(0, coefficients, session.hpsi_apply(0))
+        session.hpsi(0, coefficients, None)
         baseline = np.asarray(session.hpsi_apply(0)).copy()
 
         original = float(np.asarray(kinetic_view)[0])
-        kinetic_view[0] = original + 1e-3
-        session.hpsi(0, coefficients, session.hpsi_apply(0))
+        perturbed_kinetic = np.asarray(session.kinetic(0)).copy()
+        perturbed_kinetic[0] = original + 1e-3
+        session.push_kinetic(0, perturbed_kinetic)
+        session.hpsi(0, coefficients, None)
         perturbed = np.asarray(session.hpsi_apply(0)).copy()
         assert not np.array_equal(perturbed, baseline)
 
-        kinetic_view[0] = original
-        session.hpsi(0, coefficients, session.hpsi_apply(0))
+        restored_kinetic = np.asarray(session.kinetic(0)).copy()
+        restored_kinetic[0] = original
+        session.push_kinetic(0, restored_kinetic)
+        session.hpsi(0, coefficients, None)
         assert np.array_equal(np.asarray(session.hpsi_apply(0)), baseline)
     finally:
         session.clean()
@@ -156,10 +160,10 @@ def test_accumulate_rho_sums_k_with_weights(si_mp) -> None:
     occupations = [np.array([2.0, 1.0]) for _ in range(int(session.nk))]
     amplitudes = [1.0 + 0.25 * ik for ik in range(int(session.nk))]
     for ik in range(int(session.nk)):
-        front = session.wfc(ik)
-        front[:] = 0.0
+        front = np.zeros_like(np.asarray(session.wfc(ik)))
         front[0, 3] = amplitudes[ik] + 0.0j
         front[1, 7] = 0.25 - 0.5j
+        session.push_wfc(ik, front)
 
     grid_shape = basis["grid_shape"]
     reference = np.zeros(mesh_point_count(session), dtype=np.float64)

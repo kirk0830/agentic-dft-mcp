@@ -160,7 +160,9 @@ def test_numeric_match_serial(server_serial) -> None:
         # ③ EIGENSOLVE（非零驻留态 ⇒ 真的解出非零本征值）
         # 迭代核两侧必须从**同一份**推入态出发（中间不许再同步：把收敛后的态推回去会让 server
         # 从"已收敛的初猜"起算，niter 从 49 掉到 2，两边的"同一次求解"就不成立了）。
-        status, converged, niter = reference.eigensolve(0, NBAND, 1e-10, 80, EXPANSION, 10)
+        status, converged, niter, residual_norms = reference.eigensolve(
+            0, NBAND, 1e-10, 80, EXPANSION, 10
+        )
         assert int(status) == 0, "参考侧 EIGENSOLVE 应成功（非零驻留态）"
         values = expect_hot(
             client,
@@ -170,12 +172,13 @@ def test_numeric_match_serial(server_serial) -> None:
         )
         assert bitwise(values[0], np.asarray(converged)), "EIGENSOLVE converged 不逐位"
         assert int(values[1]) == int(niter), "EIGENSOLVE niter 不一致"
+        assert bitwise(values[2], np.asarray(residual_norms)), "EIGENSOLVE residual_norms 不逐位"
         assert_field_close(client, reference, rpc.ops.FIELD_EVALS, what="EIGENSOLVE evals")
         assert np.abs(reference.evals(0)).sum() > 0.0, "非零驻留态不应给出全零本征值"
         push_reference_state(client, reference)  # 收敛点差异（本征向量 ~1e-9）不进入下一 op
         # ④ HPSI（None ⇒ psi = wfc(0)、result = hpsi_apply）
         push_reference_state(client, reference)
-        reference.hpsi(0, reference.wfc(0), reference.hpsi_apply(0))
+        reference.hpsi(0, None, None)
         expect_hot(client, rpc.ops.OP_HPSI, [0, None, None], what="HPSI")
         assert_field_close(client, reference, rpc.ops.FIELD_HPSI_APPLY, what="HPSI")
         assert np.abs(reference.hpsi_apply(0)).sum() > 0.0
@@ -209,11 +212,11 @@ def test_numeric_match_serial(server_serial) -> None:
         assert np.abs(reference.potential_grid_field()).sum() > 0.0
         # ⑧ GRID_TO_G / G_TO_GRID（None ⇒ rho_complex → rho_g 及反向）
         push_reference_state(client, reference)
-        reference.grid_to_g(reference.rho_complex(), reference.rho_g())
+        reference.grid_to_g()
         expect_hot(client, rpc.ops.OP_GRID_TO_G, [None, None], what="GRID_TO_G")
         assert_field_close(client, reference, rpc.ops.FIELD_RHO_G, what="GRID_TO_G")
         push_reference_state(client, reference)
-        reference.g_to_grid(reference.rho_g(), reference.rho_complex())
+        reference.g_to_grid()
         expect_hot(client, rpc.ops.OP_G_TO_GRID, [None, None], what="G_TO_GRID")
         assert_field_close(client, reference, rpc.ops.FIELD_RHO_COMPLEX, what="G_TO_GRID")
         # ⑨ FORCES（species 表 / 位置 / 电荷都是非零驻留态 ⇒ 非零力）
@@ -262,14 +265,33 @@ def fill_uniform_state(client, ranks: int) -> None:
 
 
 def fill_uniform_reference(reference) -> None:
-    """把 threads 参考填成同样的"逐元素同一常量"驻留态（serial 一侧的对照）。"""
+    """把 threads 参考填成同样的"逐元素同一常量"驻留态（serial 一侧的对照）。
+
+    对外访问器恒只读（ADR-0072 D5）：有公开 ``push_X`` 的走 push，无公开 push 的
+    （``kb_p``/``wfc_back``/``hpsi_apply``/``potential_grid_field``/``vxc_complex``/``vxc_g``）
+    经 context 内部写句柄 ``writeable=True`` 供数；``kb_c_block`` 走既有 ``push_kb_c_block``。
+    """
+    context = getattr(reference, "_impl", reference)._context  # noqa: SLF001 - 测试侧取写点
     for field_id, dtype, _slot in FIELD_TABLE:
         spec = REFERENCE_ACCESSOR.get(field_id)
         if spec is None:
             continue
         value = 0.75 if dtype is np.float64 else np.complex128(0.5 + 0.25j)
+        name, wants_index = spec
         view = reference_view(reference, field_id)
-        view[...] = value
+        if name == "kb_c_block":
+            context.push_kb_c_block(0, np.full(view.size, value, dtype=np.float64))
+        elif hasattr(reference, f"push_{name}"):
+            uniform = np.full(view.shape, value, dtype=view.dtype)
+            push = getattr(reference, f"push_{name}")
+            if wants_index:
+                push(0, uniform)
+            else:
+                push(uniform)
+        elif wants_index:
+            getattr(context, name)(0, writeable=True)[...] = value
+        else:
+            getattr(context, name)(writeable=True)[...] = value
 
 
 def total(segments: list[np.ndarray]) -> complex:
@@ -308,7 +330,7 @@ def test_mpi_numeric_match(ranks: int) -> None:
             fill_uniform_reference(reference)
             reference.rho_from_wfc(0, reference.wfc(0)[:NBAND], np.ones(NBAND))
             reference.potential_grid()
-            reference.grid_to_g(reference.rho_complex(), reference.rho_g())
+            reference.grid_to_g()
             for field_id in (
                 rpc.ops.FIELD_RHO_GRID,
                 rpc.ops.FIELD_RHO_G,

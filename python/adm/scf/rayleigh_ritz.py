@@ -35,7 +35,7 @@
 ``O(nstart·ng)`` 的旋转结果，**永不物化 ``ng × ng``**（ADR-0023 决策 1：PW 生产禁 ``nG×nG``）。
 ``hpsi_rotated`` 不额外算，只是旋转乘积，故整个原语不碰 ``ng × ng`` 也不碰 FFT。
 
-**不做**：Davidson 迭代/残差/预条件/收敛判据（wave-4/03）、``run_scf`` 集成（wave-4/04）、
+**不做**：Davidson 迭代/残差/预条件/收敛判据（wave-4/03）、``run`` 集成（wave-4/04）、
 C++ 下沉（wave-3/11）、``hpsi`` 本身（wave-4/01）、USPP/NAO 的 ``S ≠ I`` 算符实现（``spsi``
 参数是接口位，本仓库当前 NCPP 默认 ``S = I``）。GPU 镜像见
 :mod:`adm.scf.rayleigh_ritz_gpu`（同契约，cupy 设备上常驻）。

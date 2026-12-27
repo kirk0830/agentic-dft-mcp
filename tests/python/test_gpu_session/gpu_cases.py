@@ -10,7 +10,7 @@ SiC / 展宽的输入构造、SCF 收敛门（``SCF_KWARGS`` / ``SIC_SCF_KWARGS`
 同一理由）。
 
 **数值门（ADR-0030 增补 A1 契约 7）**：GPU 的 cupy 归约/FFT 实现与 numpy CPU 归约序不同 ⇒
-与 ``run_scf`` oracle **逐位不可达**；全链收敛量按 ``ORACLE_TOL``（1e-8）紧容差对照。
+与 ``run`` oracle **逐位不可达**；全链收敛量按 ``ORACLE_TOL``（1e-8）紧容差对照。
 GPU 轨**内部**的 run-to-run 逐位确定性另由 ``test_determinism.py`` 钉住。
 """
 
@@ -31,7 +31,7 @@ for _extra in _EXTRA_PATHS:
 
 import pytest  # noqa: E402
 
-from adm.scf import enumerate_kpoints, enumerate_planewaves, run_scf  # noqa: E402
+from adm.scf import enumerate_kpoints, enumerate_planewaves, run  # noqa: E402
 from adm.scf.input import prepare_input  # noqa: E402
 from adm.scf.planewave_gpu import gpu_available  # noqa: E402
 from adm.session import Session, reference_scf  # noqa: E402
@@ -104,10 +104,14 @@ _GPU_REFERENCE: dict[str, dict] = {}
 
 
 def oracle_result(name: str) -> dict:
-    """冻结的 ``run_scf`` oracle（与参考环共用同一份收敛门；进程内缓存一次）。"""
+    """冻结的 ``run`` oracle（与参考环共用同一份收敛门；进程内缓存一次）。
+
+    显式 ``use_symmetry=False``：参考环 ``reference_scf`` 只有全 MP 网格路径（wave-26 S1 翻转
+    driver 默认后不显式关会让 oracle 走 ir-k 与参考环逐 k 形状/轨迹不一致）。
+    """
     if name not in _ORACLE:
         builder, kwargs, extra = CASES[name]
-        _ORACLE[name] = run_scf(builder(), **kwargs, **extra)
+        _ORACLE[name] = run(builder(), **kwargs, **extra, use_symmetry=False)
     return _ORACLE[name]
 
 

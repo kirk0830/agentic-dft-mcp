@@ -36,7 +36,7 @@ for _extra in _EXTRA_PATHS:
 
 import pytest  # noqa: E402
 
-from adm.scf import enumerate_kpoints, enumerate_planewaves, run_scf  # noqa: E402
+from adm.scf import enumerate_kpoints, enumerate_planewaves, run  # noqa: E402
 from adm.scf.input import prepare_input  # noqa: E402
 from adm.session import (  # noqa: E402
     Session,
@@ -163,9 +163,13 @@ CASE_NAMES = tuple(CASES)
 
 
 def oracle_result(name: str) -> dict:
-    """冻结的 ``run_scf`` oracle（与参考环共用同一份收敛门）。"""
+    """冻结的 ``run`` oracle（与参考环共用同一份收敛门）。
+
+    显式 ``use_symmetry=False``：参考环 ``reference_scf`` 只有全 MP 网格路径（wave-26 S1 翻转
+    driver 默认后不显式关会让 oracle 走 ir-k 与参考环逐 k 长度/轨迹不一致）。
+    """
     builder, kwargs, extra = CASES[name]
-    return run_scf(builder(), **kwargs, **extra)
+    return run(builder(), **kwargs, **extra, use_symmetry=False)
 
 
 def mpi_reference(name: str, ranks: int) -> dict:

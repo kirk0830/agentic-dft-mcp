@@ -12,7 +12,7 @@
 #                非阻塞）：为 -Werror / -Wstringop 告警根因诊断卡采集原文（ADR-0050 A1.7① 背景②）
 #
 # 依赖获取（ADR-0051 D5）：C++ 依赖全部来自 conda env `adm-deps`（tools/setup_deps_env.sh：
-# conda-forge 闭包 + libxc 5.2.3 源码纯 C 构建 + LAPACK 由 OpenBLAS 提供），**不再**有 deb 伪根
+# conda-forge 闭包 + libxc 7.2.1 源码纯 C（CPU/AOT host）构建 + LAPACK 由 OpenBLAS 提供），**不再**有 deb 伪根
 # / apt 库 / 发行版 baseline 耦合 ⇒ runner 发行版无关（`ubuntu-latest` 随 GitHub 升级即可，
 # 无需 pin ubuntu-24.04；ADR-0050 D4 的 pin noble 已被 ADR-0051 D5 supersede）。
 # 〔勘误（ADR-0051 A2.1，2026-12-13）：**依赖获取**仍发行版无关，但 `ubuntu-latest` 已升 resolute
@@ -117,8 +117,19 @@ jobs:
       #      test_mpi_session/    夹具 spawn server 二进制；本 job 没有该二进制时 conftest 的
       #                           **三层 skip** 会让用例显式跳过（缺二进制 / 缺 mpirun / server_problem），
       #                           **不是挂到超时**（旧注释勘误，任务卡 23a 核实）
+      #    以下文件虽无目录级 _core 硬依赖，但用例执行期访问 adm._core 绑定（按模块分类）：
+      #      test_ao/test_potential.py / test_ao/test_potential_loop.py /
+      #      test_periodic_grid.py / test_quadrature.py   adm.pw / adm.parallel（求积、周期网格插值）
+      #      test_bindings_spectral_sum.py                adm.pw 绑定（spectral_sum）
+      #      test_atom_box.py / test_spline.py            adm.math.spline（CubicSpline1D/3D 走 _core.spline）
+      #      test_box_force.py                            模块级 `from adm import _core` + adm.session
+      #      test_box_energy.py / test_box_nspin2.py /
+      #      test_box_stress.py                           adm.session->_threads（CpuCalculationContext）
+      #      test_box_local_grid.py / test_boxes.py       adm.session / adm.mcp SessionRegistry
+      #      test_box_rank_plan.py 保留不 ignore：14 条纯 Python + 1 条 GPU skip 照跑，仅 threads
+      #        生命周期用例内用 pytest.importorskip("adm._core") 干净跳过（test_box_rank_plan.py）
       #
-      # test_lint_python_size.py / test_run_scf_matrixfree.py 已不在 ignore 清单：前者用 importlib
+      # test_lint_python_size.py / test_run_matrixfree.py 已不在 ignore 清单：前者用 importlib
       # 载入 tools/lint_python_size.py，壳测试已按标准模式登记 sys.modules（此前 CPython 3.12/3.13
       # 收集期 AttributeError 的根因），后者实测纯要求 numpy 即可跑，二者本 job 全覆盖。
       #
@@ -141,6 +152,19 @@ jobs:
             --ignore=tests/python/test_mcp \
             --ignore=tests/python/test_gpu_session \
             --ignore=tests/python/test_mpi_session \
+            --ignore=tests/python/test_ao/test_potential.py \
+            --ignore=tests/python/test_ao/test_potential_loop.py \
+            --ignore=tests/python/test_atom_box.py \
+            --ignore=tests/python/test_bindings_spectral_sum.py \
+            --ignore=tests/python/test_box_energy.py \
+            --ignore=tests/python/test_box_force.py \
+            --ignore=tests/python/test_box_local_grid.py \
+            --ignore=tests/python/test_box_nspin2.py \
+            --ignore=tests/python/test_box_stress.py \
+            --ignore=tests/python/test_boxes.py \
+            --ignore=tests/python/test_periodic_grid.py \
+            --ignore=tests/python/test_quadrature.py \
+            --ignore=tests/python/test_spline.py \
             --deselect "tests/python/test_stress_analytic.py::test_validation_harness_unlocked_and_self_describing" \
             --deselect "tests/python/test_stress_analytic.py::test_closed_loop_analytic_matches_full_scf_finite_difference" \
             --deselect "tests/python/test_stress_analytic.py::test_closed_loop_respects_cubic_symmetry_and_pressure_sign" \
@@ -283,34 +307,35 @@ jobs:
           "$HOME/.local/bin/micromamba" --version
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      # runner 不受本机国内镜像约束（ADR-0043 D4）：先探 TUNA conda-forge / TUNA ubuntu pool
-      # 是否可达，不可达才退公开源（ADM_ALLOW_ANY_MIRROR=1，ADR-0049 D6）。锁文件 sha256 保证
-      # 换镜像不改包内容；两条都不可达则 job 红——属环境事实，回报编排者，禁在此改判据。
+      # runner 不受本机国内镜像约束（ADR-0043 D4）：先探 TUNA conda-forge 是否可达，不可达才退
+      # 公开源（ADM_ALLOW_ANY_MIRROR=1，ADR-0049 D6）。锁文件 sha256 保证换镜像不改包内容。
+      # libxc 源是 gitlab 国际源（ADR-0082 D8 授权，无国内镜像）——只探可达性记 notice，
+      # 真实获取由 setup_deps_env.sh 做（sha256 钉死）；都不可达则 job 红——属环境事实，
+      # 回报编排者，禁在此改判据。
       - name: Probe TUNA mirrors (fallback to public sources if unreachable)
         run: |
           set -euo pipefail
           channel="https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge"
-          libxc_mirror="https://mirrors.tuna.tsinghua.edu.cn/ubuntu/pool/universe/libx/libxc"
           public_channel="https://conda.anaconda.org/conda-forge"
-          public_libxc="https://archive.ubuntu.com/ubuntu/pool/universe/libx/libxc"
+          libxc_source="https://gitlab.com/libxc/libxc/-/archive/7.2.1/libxc-7.2.1.tar.gz"
           if curl -fsSI --max-time 20 "${channel}/linux-64/repodata.json" >/dev/null; then
             echo "--- TUNA conda-forge 可达"
           else
             echo "::notice::TUNA conda-forge 不可达，runner 改用公开 conda-forge（ADR-0043 D4）"
             channel="${public_channel}"
           fi
-          if curl -fsSI --max-time 20 "${libxc_mirror}/libxc_5.2.3.orig.tar.gz" >/dev/null; then
-            echo "--- TUNA ubuntu pool 可达"
+          # libxc 7.2.1 源是 gitlab 国际源（ADR-0082 D8 用户一次性授权；7.x tarball 无国内镜像）
+          # ⇒ 无镜像可退，内容仍由 tools/deps-lock.json 的 sha256 钉死。
+          if curl -fsSI --max-time 20 "${libxc_source}" >/dev/null; then
+            echo "--- libxc 7.2.1 源（gitlab）可达"
           else
-            echo "::notice::TUNA ubuntu pool 不可达，runner 改用公开 ubuntu archive（ADR-0043 D4）"
-            libxc_mirror="${public_libxc}"
+            echo "::notice::libxc 7.2.1 源（gitlab）不可达；setup_deps_env.sh 会自行重试（sha256 钉死）"
           fi
           {
             echo "ADM_CONDA_CHANNEL=${channel}"
-            echo "ADM_LIBXC_MIRROR_BASE=${libxc_mirror}"
           } >> "$GITHUB_ENV"
 
-      # conda env `adm-deps`：锁文件闭包 + libxc 5.2.3 源码构建（发行版无关，ADR-0051 D5）。
+      # conda env `adm-deps`：锁文件闭包 + libxc 7.2.1 源码构建（发行版无关，ADR-0051 D5）。
       - name: Fetch deps into conda env adm-deps (ADR-0051 D5)
         run: |
           set -euo pipefail
@@ -370,7 +395,7 @@ jobs:
   #    （continue-on-error，ADR-0050 D3 phase b）+ 显式 deselect 逐位 golden R1-R3。
   #
   #    threading  _core（MPI=OFF + Python=ON）+ test_bindings_* / test_session / test_mcp
-  #    libxc      run_scf 数值面（纯 numpy + ctypes 桥，ADR-0031；要 libxc 库，不要 _core）
+  #    libxc      run 数值面（纯 numpy + ctypes 桥，ADR-0031；要 libxc 库，不要 _core）
   #    mpi        双构建树（build-server-off: MPI=OFF+Python=ON+serial server；
   #               build-server: MPI=ON+server）+ mpirun + P=1/多 rank 会话测试；
   #               **首版排除 C++ MPI ctest**（_mpi2/_mpi4，4 rank × 600 s 风险，ADR-0050 D2）
@@ -429,24 +454,23 @@ jobs:
         run: |
           set -euo pipefail
           channel="https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge"
-          libxc_mirror="https://mirrors.tuna.tsinghua.edu.cn/ubuntu/pool/universe/libx/libxc"
           public_channel="https://conda.anaconda.org/conda-forge"
-          public_libxc="https://archive.ubuntu.com/ubuntu/pool/universe/libx/libxc"
+          libxc_source="https://gitlab.com/libxc/libxc/-/archive/7.2.1/libxc-7.2.1.tar.gz"
           if curl -fsSI --max-time 20 "${channel}/linux-64/repodata.json" >/dev/null; then
             echo "--- TUNA conda-forge 可达"
           else
             echo "::notice::TUNA conda-forge 不可达，runner 改用公开 conda-forge（ADR-0043 D4）"
             channel="${public_channel}"
           fi
-          if curl -fsSI --max-time 20 "${libxc_mirror}/libxc_5.2.3.orig.tar.gz" >/dev/null; then
-            echo "--- TUNA ubuntu pool 可达"
+          # libxc 7.2.1 源是 gitlab 国际源（ADR-0082 D8 用户一次性授权；7.x tarball 无国内镜像）
+          # ⇒ 无镜像可退，内容仍由 tools/deps-lock.json 的 sha256 钉死。
+          if curl -fsSI --max-time 20 "${libxc_source}" >/dev/null; then
+            echo "--- libxc 7.2.1 源（gitlab）可达"
           else
-            echo "::notice::TUNA ubuntu pool 不可达，runner 改用公开 ubuntu archive（ADR-0043 D4）"
-            libxc_mirror="${public_libxc}"
+            echo "::notice::libxc 7.2.1 源（gitlab）不可达；setup_deps_env.sh 会自行重试（sha256 钉死）"
           fi
           {
             echo "ADM_CONDA_CHANNEL=${channel}"
-            echo "ADM_LIBXC_MIRROR_BASE=${libxc_mirror}"
           } >> "$GITHUB_ENV"
 
       - name: Fetch deps into conda env adm-deps (ADR-0051 D5)
@@ -490,8 +514,8 @@ jobs:
           ADM_PYTHON=python3 bash tools/run_python_tests.sh threading \
             --deselect "tests/python/test_session/test_reference/test_bitwise_golden.py::test_reference_terminal_arrays_are_bitwise_stable"
 
-      # -- libxc：run_scf 参考链（纯 numpy + ctypes 桥）不需要 _core 构建，但要 libxc 库；
-      #    ADM_DEPS_ROOT 指向的 conda env 里就有源码构建的 5.2.3（python/adm/scf/libxc.py 搜
+      # -- libxc：run 参考链（纯 numpy + ctypes 桥）不需要 _core 构建，但要 libxc 库；
+      #    ADM_DEPS_ROOT 指向的 conda env 里就有源码构建的 7.2.1（python/adm/scf/libxc.py 搜
       #    <env>/lib）。R3（libxc 版本 + BLAS 双敏感）显式 deselect。
       - name: Run libxc track
         if: matrix.track == 'libxc'
@@ -598,24 +622,23 @@ jobs:
         run: |
           set -euo pipefail
           channel="https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge"
-          libxc_mirror="https://mirrors.tuna.tsinghua.edu.cn/ubuntu/pool/universe/libx/libxc"
           public_channel="https://conda.anaconda.org/conda-forge"
-          public_libxc="https://archive.ubuntu.com/ubuntu/pool/universe/libx/libxc"
+          libxc_source="https://gitlab.com/libxc/libxc/-/archive/7.2.1/libxc-7.2.1.tar.gz"
           if curl -fsSI --max-time 20 "${channel}/linux-64/repodata.json" >/dev/null; then
             echo "--- TUNA conda-forge 可达"
           else
             echo "::notice::TUNA conda-forge 不可达，runner 改用公开 conda-forge（ADR-0043 D4）"
             channel="${public_channel}"
           fi
-          if curl -fsSI --max-time 20 "${libxc_mirror}/libxc_5.2.3.orig.tar.gz" >/dev/null; then
-            echo "--- TUNA ubuntu pool 可达"
+          # libxc 7.2.1 源是 gitlab 国际源（ADR-0082 D8 用户一次性授权；7.x tarball 无国内镜像）
+          # ⇒ 无镜像可退，内容仍由 tools/deps-lock.json 的 sha256 钉死。
+          if curl -fsSI --max-time 20 "${libxc_source}" >/dev/null; then
+            echo "--- libxc 7.2.1 源（gitlab）可达"
           else
-            echo "::notice::TUNA ubuntu pool 不可达，runner 改用公开 ubuntu archive（ADR-0043 D4）"
-            libxc_mirror="${public_libxc}"
+            echo "::notice::libxc 7.2.1 源（gitlab）不可达；setup_deps_env.sh 会自行重试（sha256 钉死）"
           fi
           {
             echo "ADM_CONDA_CHANNEL=${channel}"
-            echo "ADM_LIBXC_MIRROR_BASE=${libxc_mirror}"
           } >> "$GITHUB_ENV"
 
       - name: Fetch deps into conda env adm-deps (ADR-0051 D5)

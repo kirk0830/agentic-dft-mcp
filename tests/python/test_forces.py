@@ -1,7 +1,7 @@
 """Hellmann-Feynman 解析力自测（任务卡 wave-2/15）。
 
 被测：``python/adm/scf/forces.py``（``calc_force_local`` / ``calc_force_nonlocal`` /
-``calc_force_ewald`` / ``calc_force_nlcc`` / ``calc_forces``）与 ``run_scf`` 的 ``forces`` 注入点。
+``calc_force_ewald`` / ``calc_force_nlcc`` / ``calc_forces``）与 ``run`` 的 ``forces`` 注入点。
 
 期望值来源（**不是实现自证**）：中心差分的能量导数是独立于解析推导的数值锚点。
 本文件把每条力的解析式与其对应能量项的**冻结场有限差分**对照：
@@ -59,7 +59,7 @@ from adm.scf import (  # noqa: E402
     enumerate_planewaves_at_k,
     fft_g_to_grid,
     fft_grid_to_g,
-    run_scf,
+    run,
 )
 
 PP_PATH = REPO_ROOT / "tests" / "data" / "Si.pz-n-nc.UPF"
@@ -93,7 +93,7 @@ def displaced_positions_bohr():
 
 
 def make_input(positions_bohr, kmesh=(1, 1, 1)):
-    """``run_scf`` 输入（几何按 Å 传入，与 ASE 边界一致）。"""
+    """``run`` 输入（几何按 Å 传入，与 ASE 边界一致）。"""
     half = LATTICE / 2.0
     return {
         "cell": np.array([[0.0, half, half], [half, 0.0, half], [half, half, 0.0]]),
@@ -106,8 +106,18 @@ def make_input(positions_bohr, kmesh=(1, 1, 1)):
 
 
 def run_reference_scf(positions_bohr, kmesh=(1, 1, 1)):
-    """紧收敛的参考 SCF（差分对噪声敏感，容差取到 1e-11）。"""
-    return run_scf(make_input(positions_bohr, kmesh), max_iter=200, tol_drho=1e-11, tol_energy=1e-11)
+    """紧收敛的全网格参考 SCF（差分对噪声敏感，容差取到 1e-11）。
+
+    显式 ``use_symmetry=False``：本文件的力/平移不变性/偶数网格断缺事实都按全 MP 网格采集
+    （wave-26 S1 默认翻转后 driver 默认走 ir-k）。
+    """
+    return run(
+        make_input(positions_bohr, kmesh),
+        max_iter=200,
+        tol_drho=1e-11,
+        tol_energy=1e-11,
+        use_symmetry=False,
+    )
 
 
 def central_difference(energy_of_positions, positions, atom, axis, step_bohr):
@@ -179,7 +189,7 @@ def test_ideal_positions_forces_vanish():
 
 
 def test_displaced_atom_force_is_nonzero(frozen):
-    """位移几何：力非零，且与 ``run_scf`` 返回的是同一份数据（形状/有限性）。"""
+    """位移几何：力非零，且与 ``run`` 返回的是同一份数据（形状/有限性）。"""
     result = run_reference_scf(frozen["positions"])
     assert result["converged"]
     forces_ev = result["forces"] * EV_PER_HARTREE_BOHR

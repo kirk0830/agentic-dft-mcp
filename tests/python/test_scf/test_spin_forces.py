@@ -3,12 +3,12 @@
 被测（**驱动/装配层**——``adm.scf.forces`` 的 19 位置参 + keyword-only ``species_index``
 ``calc_forces`` 与四项实现**零改**）：
 
-- ``run_scf._forces``：``_assemble_force_bands``（逐 k 拼接两通道带/占据）与
+- ``driver._forces``：``_assemble_force_bands``（逐 k 拼接两通道带/占据）与
   ``_calc_hellmann_feynman_forces`` 的自旋装配——局域/Ewald 项喂**总价密度**（``v_loc`` 自旋
   无关，ADR-0008）、``v_xc`` 只进 NLCC 芯力取**通道平均** ``(v↑+v↓)/2``（芯密度按
   ``ρ_total^σ = ρ_val^σ + ρ_core/2`` 分通道进 XC）、KB 力逐 k **拼接两通道带 + 占据**（占据含
   ``degeneracy = 2/nspin``，拼接自动 ``Σ_σ``）。
-- 端到端：``run_scf(nspin=2)`` 的 ``forces`` 从 06 的 ``None`` 变成 ``(natom, 3)``；ζ=0 力退化
+- 端到端：``run(nspin=2)`` 的 ``forces`` 从 06 的 ``None`` 变成 ``(natom, 3)``；ζ=0 力退化
   到 ``nspin=1`` 的门槛在 :mod:`test_spin_driver` 的 ζ=0 用例里（两种本征策略）。
 
 期望值来源（**独立物理锚点**，不是实现自证）：
@@ -64,9 +64,9 @@ from adm.scf import (  # noqa: E402
     fft_g_to_grid,
     fft_grid_to_g,
     libxc,
-    run_scf,
+    run,
 )
-from adm.scf.run_scf._forces import (  # noqa: E402  (私有装配步骤未进包命名空间)
+from adm.scf.driver._forces import (  # noqa: E402  (私有装配步骤未进包命名空间)
     _assemble_force_bands,
     _calc_hellmann_feynman_forces,
 )
@@ -87,7 +87,7 @@ try:
 except OSError:  # 依赖前缀缺失：libxc 相关的端到端用例跳过，合成数组用例仍跑
     _HAS_LIBXC = False
 
-needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.9）")
+needs_libxc = pytest.mark.skipif(not _HAS_LIBXC, reason="找不到 C libxc（libxc.so.15）")
 
 #: 位移金刚石的参照位移（Å）：打破对称让力非零（与 tests/python/test_forces.py 同口径）。
 DISPLACEMENT_ANGSTROM = 0.05
@@ -433,7 +433,11 @@ def test_si_seeded_spin_forces_match_full_scf_finite_difference():
     # 只放宽本测试的 scf_kwargs（保留 max_iter=200）；TIGHT_SCF 本体与其他测试不动。
     result = validate_forces_fd(
         _si_displaced_config(nspin=2, initial_magnetization=[0.5, 0.5]),
-        scf_kwargs={**TIGHT_SCF, "tol_drho": 1e-10, "tol_energy": 1e-10},
+        # 全网格对照腿：钉的是自旋力装配的 FD 硬门（S1 翻转 driver 默认后 harness 默认走
+        # ir-k + 力投影，投影 vs 未投影 FD 差 ~8e-4 eV/Å，会淹没 1e-5 装配门）。
+        scf_kwargs={
+            **TIGHT_SCF, "tol_drho": 1e-10, "tol_energy": 1e-10, "use_symmetry": False
+        },
         components=[(1, 0), (1, 1)],
     )
     assert result.passed and result.scf_convergence["converged"]
@@ -475,7 +479,7 @@ def test_hydrogen_full_polarization_forces_vanish_by_translation_invariance():
 @pytest.fixture(scope="module")
 def hydrogen_molecule_spin_state():
     """拉伸 H2 的 FM 自洽解：moment ≈ 2、非零 F_x（真自旋极化 + 非零力）。"""
-    result = run_scf(
+    result = run(
         _h2_config(), smearing_sigma=H_SMEARING_SIGMA, **TIGHT_SCF
     )
     assert result["converged"]
@@ -506,7 +510,7 @@ def test_stretched_h2_spin_polarized_forces_match_free_energy_finite_difference(
     assert abs(analytic[0, 0]) > 0.1
     assert np.abs(analytic[:, 1:]).max() < 1e-8
     # 磁矩为零的参照态（同几何）给另一个力（~0.44 eV/Å）：这条门不是"非磁力的复述"。
-    nonmagnetic = run_scf(
+    nonmagnetic = run(
         {**_h2_config(), "initial_magnetization": [1.0, -1.0]},
         smearing_sigma=H_SMEARING_SIGMA, max_iter=200, tol_drho=1e-11, tol_energy=1e-11,
     )

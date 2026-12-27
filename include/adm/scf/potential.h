@@ -26,10 +26,10 @@
 //   4. calc_vloc —— UPF 局域赝势的倒空间值 V_loc(G)（长程 −Z/r 尾解析扣除，含有限的 G=0
 //      分量 α_Z）；对应 Python `adm.scf.potential.calc_vloc`（ADR-0017：先 Python 验证再下沉）。
 //
-//   5. calc_exc_vxc_libxc —— 同 3 的 LDA 场，但由 C libxc 5.2.3 求值（Python 侧 = ctypes 桥
+//   5. calc_exc_vxc_libxc —— 同 3 的 LDA 场，但由 C libxc 7.2.1 求值（Python 侧 = ctypes 桥
 //      `adm.scf.potential.calc_exc_vxc_lda_libxc`）；ADR-0031 的接入管线验证，未接进默认流程。
 //
-//   6. calc_exc_vxc_gga —— GGA（PBE）的 ε_xc / vrho / vsigma，同样由 libxc 5.2.3 求值
+//   6. calc_exc_vxc_gga —— GGA（PBE）的 ε_xc / vrho / vsigma，同样由 libxc 7.2.1 求值
 //      （Python 侧 = `adm.scf.potential.calc_exc_vxc_gga_libxc`）。**只给偏导**：实空间散度势
 //      v_xc = vrho − ∇·(2·vsigma·∇ρ) 的谱算子与组装在 `adm/scf/gga.h`（BL-gga-02）。
 //
@@ -133,7 +133,7 @@ void calc_vhartree(std::span<const std::complex<double>> rho_g, std::span<const 
 void calc_exc_vxc_pz(std::span<const double> rho_slab, std::span<double> exc_slab,
                      std::span<double> vxc_slab);
 
-// 同一 LDA 交换关联场的 **libxc（C 库 5.2.3）来源**，实空间逐格点、**无通信无 FFT**。
+// 同一 LDA 交换关联场的 **libxc（C 库 7.2.1）来源**，实空间逐格点、**无通信无 FFT**。
 //
 // 与 calc_exc_vxc_pz 是「同一物理量、两个来源」：本内核调 libxc 的 LDA_X(1) + LDA_C_PZ(9)，
 // 各做一次 xc_lda_exc_vxc 后逐点求和（x + c 顺序固定为 exc = εx + εc、vxc = vx + vc）；
@@ -166,11 +166,11 @@ void calc_exc_vxc_pz(std::span<const double> rho_slab, std::span<double> exc_sla
 void calc_exc_vxc_libxc(std::span<const double> rho_slab, std::span<double> exc_slab,
                         std::span<double> vxc_slab);
 
-// 同一 LDA 交换关联场的**共线自旋极化**变体（nspin ∈ {1, 2}），由 C libxc 5.2.3 求值，
+// 同一 LDA 交换关联场的**共线自旋极化**变体（nspin ∈ {1, 2}），由 C libxc 7.2.1 求值，
 // 实空间逐格点、**无通信无 FFT**（Python 侧 =
 // `adm.scf.potential.calc_exc_vxc_lda_spin`，BL-spin-01）。
 //
-// 数组布局（5.2.3 实测钉死）：rho 与 rho_derivative 是**按格点交错**的 nspin·npt 长数组
+// 数组布局（7.2.1 实测钉死，5.2.3 起同序）：rho 与 rho_derivative 是**按格点交错**的 nspin·npt 长数组
 //   rho[point*nspin + channel]，即 nspin=2 时 [up0, down0, up1, down1, …]（**不是**分块
 //   [all_up; all_down]）；exc 是 npt 长。channel 0 = 自旋上（ρ_up）、1 = 自旋下（ρ_down）。
 //
@@ -205,7 +205,7 @@ void calc_exc_vxc_libxc(std::span<const double> rho_slab, std::span<double> exc_
 void calc_exc_vxc_spin(int nspin, std::span<const double> rho_slab, std::span<double> exc_slab,
                        std::span<double> rho_derivative_slab);
 
-// GGA（Perdew-Burke-Ernzerhof）的 ε_xc 与两个偏导，由 C libxc 5.2.3 求值，实空间逐格点、
+// GGA（Perdew-Burke-Ernzerhof）的 ε_xc 与两个偏导，由 C libxc 7.2.1 求值，实空间逐格点、
 // **无通信无 FFT**（Python 侧 = `adm.scf.potential.calc_exc_vxc_gga_libxc` 的前半段）。
 //
 // PBE 在 libxc 里**没有合并 id**，故 x + c 两次 `xc_gga_exc_vxc` 再逐点求和：
@@ -242,7 +242,7 @@ void calc_exc_vxc_gga(std::span<const double> rho_slab, std::span<const double> 
                       std::span<double> exc_slab, std::span<double> rho_derivative_slab,
                       std::span<double> sigma_derivative_slab);
 
-// 同一 GGA 场（PBE，libxc 5.2.3）的**共线自旋极化**变体（nspin ∈ {1, 2}），实空间逐格点、
+// 同一 GGA 场（PBE，libxc 7.2.1）的**共线自旋极化**变体（nspin ∈ {1, 2}），实空间逐格点、
 // **无通信无 FFT**（Python 侧 = `adm.scf.potential.calc_exc_vxc_gga_spin_libxc` 的前半段，
 // BL-spin-02）。
 //
@@ -252,7 +252,7 @@ void calc_exc_vxc_gga(std::span<const double> rho_slab, std::span<const double> 
 // 「同一物理量、同一输出集合，按 nspin 参数化」在签名上自明（与 calc_exc_vxc_spin 对 LDA
 // 的命名思路一致：那里省掉的 lda 这里的 gga 省不掉，故用重载）。
 //
-// 数组布局（本地 5.2.3 实测钉死，与 LDA 自旋内核同构）：
+// 数组布局（本地 7.2.1 实测钉死，与 LDA 自旋内核同构）：
 //   rho / rho_derivative 是**按格点交错**的 nspin·npt 长数组（`rho[point*nspin + channel]`）；
 //   sigma / sigma_derivative 是**按格点交错**的 `_sigma_channel_count(nspin)·npt` 长数组，
 //   nspin=2 时每格点连续三项 `[σ_uu, σ_ud, σ_dd]`（**不是分块** [all_uu; all_ud; all_dd]）；
@@ -310,7 +310,8 @@ void calc_exc_vxc_gga(int nspin, std::span<const double> rho_slab,
 // （Hartree G=0 置零 + Ewald 背景项），**本内核不加任何发散项**；α_Z 有限（−Z/r 的 ∫r²V dr 与
 // +Z·r 精确对消）。
 //
-// 单物种假设：所有原子同一个价电子数 Z（多物种见 backlog BL-multispecies-kb）。
+// 核单-κ 形（一组径向表）：所有传入原子使用同一价电子数 Z；多物种由驱动层逐物种调用累加
+// （已交付，ADR-0033 决策3：核零改＋驱动层装配，无单/多物种物理分支）。
 //
 // 参数：
 //   g_squared        本 rank 球内 |G|² [ng] double（Bohr⁻²，calc_g_squared_kinetic 的输出）。
@@ -368,6 +369,8 @@ void calc_vloc(std::span<const double> g_squared,
 //   vxc_g       scratch [ng]：正 FFT 输出，随后**原位累加**成 V(G)（省一块 scratch，ADR-0019）。
 //               调用返回后它持有 V(G)，供调用方/测试对照中间量。
 //   slab_work/stick_work/send_buf/recv_buf/plans  两次 FFT 共享（make_fft_plans 建的那组）。
+//   taken_scratch/locals_scratch/count_scratch  布局校验工作区（caller-owned、setup 定尺复用；
+//                  契约同 fft_kernel.h，ADR-0079 D3：热路径零校验分配）。
 //
 // 不变量（debug 断言）：vh_g/vloc_g/vxc_g 同长 ng；vxc_grid/vxc_complex/potential_grid 同长
 // npt_loc；形状/契约守卫全在这里断言，无错误通道（void，同本头其它字段核）。
@@ -377,13 +380,12 @@ void calc_potential_grid(
     const CommunicationDomain& cd, const FftGridRankPartition& part,
     const PlanewaveParallelMapping& map, std::size_t ngrid_x, std::size_t ngrid_y,
     std::size_t ngrid_z, std::span<const std::int32_t> stick_columns,
-    std::span<const std::complex<double>> vh_g,
-    std::span<const double> vxc_grid,
-    std::span<const std::complex<double>> vloc_g,
-    std::span<std::complex<double>> potential_grid,
+    std::span<const std::complex<double>> vh_g, std::span<const double> vxc_grid,
+    std::span<const std::complex<double>> vloc_g, std::span<std::complex<double>> potential_grid,
     std::span<std::complex<double>> vxc_complex, std::span<std::complex<double>> vxc_g,
     Buffer<std::complex<double>>& slab_work, Buffer<std::complex<double>>& stick_work,
     Buffer<std::complex<double>>& send_buf, Buffer<std::complex<double>>& recv_buf,
-    const Buffer<fftw_plan>& plans);
+    const Buffer<fftw_plan>& plans, std::span<char> taken_scratch,
+    std::span<std::size_t> locals_scratch, std::span<std::size_t> count_scratch);
 
 } // namespace adm

@@ -317,9 +317,10 @@ void calc_vloc_derivative(std::span<const double> g_squared, std::span<const dou
 // 局域赝势应力项（report ②）：
 //   σ^loc_ij = −δ_ij·(E_loc/Ω) − 2·Σ_{G≠0} (dṽ/dG²)·Re[ρ*(G)·S(G)]·G_iG_j
 //
-// 单物种假设（所有原子同一 Z，同 calc_vloc）：Σ_it S_it(G) = 总单位权重结构因子 S(G)，
-// 故逐原子求和被 S(G) 携带（**不是**电荷权重结构因子）。G = 0 精确跳过（导数通量在 G=0 无定义，
-// 且 G_iG_j = 0 本无贡献）；其对角贡献已含在调用方给的 E_loc 标量里。
+// 核单-κ 形（一组径向表、所有传入原子同一 Z，同 calc_vloc）：Σ_it S_it(G) = 总单位权重结构
+// 因子 S(G)，故逐原子求和被 S(G) 携带（**不是**电荷权重结构因子）；多物种由驱动层逐物种调用
+// 累加（已交付，ADR-0033 决策3：核零改＋驱动层装配，对角项只加一次）。G = 0 精确跳过（导数
+// 通量在 G=0 无定义，且 G_iG_j = 0 本无贡献）；其对角贡献已含在调用方给的 E_loc 标量里。
 //
 // 参数（nmesh = grid_radius.size()，ng = g_cart.size()/3）：
 //   cd                 归约域（**池内**：ρ(G) 与 G 同池分布；6 分量 allreduce）。
@@ -339,6 +340,10 @@ void calc_vloc_derivative(std::span<const double> g_squared, std::span<const dou
 //
 // 归约：局部通量部分和 allreduce；−δ·E_loc/Ω 是**全局标量**，在归约结果上加一次（避免 P 倍）。
 // 空本地集（ng == 0 或 nmesh == 0）是合法退化：仍参与 allreduce，只剩对角项。
+//: 通用形式因子导数入口（ADR-0085 D5）：``vloc_derivative_override`` 非空时直接以它作
+//: ``dṽ/dG²`` span（长 ng）跳过内部 ``calc_vloc_derivative`` 径向表求导段（长程形式因子
+//: ``dṼ_lr/dG²`` 由调用方预算传入）；其余通量/对角/allreduce 段完全复用。空 span（缺省）⇒
+//: 原参数路径数值与求和顺序逐位不变。
 StressStatus
 calc_stress_local(const CommunicationDomain& cd, std::span<const std::complex<double>> rho_g,
                   std::span<const std::complex<double>> structure_factor,
@@ -347,7 +352,8 @@ calc_stress_local(const CommunicationDomain& cd, std::span<const std::complex<do
                   std::span<const double> local_radial, double local_energy, double volume,
                   double valence_charge, std::span<double> derivative_integrand_scratch,
                   std::span<double> radial_derivative_scratch, std::span<double> derivative_scratch,
-                  std::span<double> weights_scratch, std::span<double> stress_6);
+                  std::span<double> weights_scratch, std::span<double> stress_6,
+                  std::span<const double> vloc_derivative_override = {});
 
 // ---------------------------------------------------------------------------------
 // 第三子卡：NLCC 芯密度项（report ⑦，标实验性），复用上面的累加器/原语/状态码/约定边界。

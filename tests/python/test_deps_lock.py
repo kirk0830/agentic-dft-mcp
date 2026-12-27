@@ -5,9 +5,10 @@
 依赖的字段契约（不联网、不建 env、不构建）：
 
 - schema / installer / conda 环境名与平台固定；
-- conda channel 与 libxc 源都是国内镜像（ADR-0006）；
+- conda channel 仍是国内镜像（ADR-0006）；libxc 源是用户一次性授权的 gitlab 国际源
+  （ADR-0082 D8：7.x 源码 tarball 无国内镜像，GB-A2/GB-P1 证）；
 - 每个 pin 条目的 tier 合法、带 package/version/abi_version；pin 档只允许 libxc/msgpack；
-- libxc 源码条目带 64 位 SHA256 + 国内 mirror tarball URL + 纯 C 构建参数；
+- libxc 源码条目带 64 位 SHA256 + 授权 gitlab archive URL + 纯 C/CPU 构建参数（无 XHOST）；
 - LAPACK 由 OpenBLAS 提供（版本与 openblas pin 一致，ADR-0051 A1.2）；
 - ``pins`` 的 conda 包版本与 ``tools/conda-lock.yml`` 里同名包版本+sha256 一致（防两处漂移）。
 """
@@ -26,8 +27,9 @@ SETUP_SCRIPT = REPO_ROOT / "tools" / "setup_deps_env.sh"
 DOMESTIC_CONDA = re.compile(
     r"^https://mirrors\.(?:ustc\.edu\.cn|tuna\.tsinghua\.edu\.cn|aliyun\.com)/anaconda/cloud/conda-forge$"
 )
-DOMESTIC_UBUNTU = re.compile(
-    r"^https://mirrors\.(?:ustc\.edu\.cn|tuna\.tsinghua\.edu\.cn|aliyun\.com)/ubuntu/"
+#: 用户 2026-12-24 一次性授权的 libxc 源码源（ADR-0082 D8：7.x tarball 无国内镜像；SHA256 钉死）。
+AUTHORIZED_LIBXC_SOURCE = re.compile(
+    r"^https://gitlab\.com/libxc/libxc/-/archive/7\.2\.1/libxc-7\.2\.1\.tar\.gz$"
 )
 DIGEST = re.compile(r"^[0-9a-f]{64}$")
 TIERS = frozenset({"pin", "abi", "record", "source"})
@@ -83,21 +85,25 @@ def test_pin_entries_are_complete_and_tiered():
             assert pin.get("abi_version") or pin.get("soname"), symbol
     # pin 档 = 版本强耦合的最小集合（D4）：只允许 libxc 与 msgpack。
     assert {s for s, p in pins.items() if p["tier"] == "pin"} == {"libxc", "msgpack_cxx"}
-    assert pins["libxc"]["version"] == "5.2.3"
+    assert pins["libxc"]["version"] == "7.2.1"
+    assert pins["libxc"]["soname"] == "libxc.so.15"
+    assert pins["libxc"]["version_assert"] == "7.2."
     assert pins["msgpack_cxx"]["version"] == "6.1.0"
 
 
-def test_libxc_source_entry_is_domestic_and_pure_c():
+def test_libxc_source_entry_is_authorized_and_pure_c():
     pins = _load_lock()["pins"]
     source = pins["libxc"]["source"]
-    assert DOMESTIC_UBUNTU.match(source["url"]), source["url"]
-    assert source["filename"].endswith(".orig.tar.gz"), source["filename"]
+    assert AUTHORIZED_LIBXC_SOURCE.match(source["url"]), source["url"]
+    assert source["filename"] == "libxc-7.2.1.tar.gz", source["filename"]
     assert DIGEST.match(source["sha256"]), source["sha256"]
     assert source["size"] > 0
     build = source["build"]
-    for flag in ("BUILD_SHARED_LIBS=ON", "ENABLE_PYTHON=OFF", "ENABLE_FORTRAN=OFF", "ENABLE_XHOST=OFF"):
+    for flag in ("BUILD_SHARED_LIBS=ON", "ENABLE_PYTHON=OFF", "ENABLE_FORTRAN=OFF", "ENABLE_CUDA=OFF"):
         assert flag in build, flag
-    assert source["installs"], "必须声明落地产物（libxc.so/xc.h/libxc.pc）"
+    # 7.x 已移除 ENABLE_XHOST（GB-P1 Q3.1）：构建参数里还留着 -DENABLE_XHOST 说明没跟上 7.x。
+    assert "-DENABLE_XHOST" not in build, build
+    assert "libxc.so.15" in source["installs"], source["installs"]
 
 
 def test_lapack_is_provided_by_openblas():

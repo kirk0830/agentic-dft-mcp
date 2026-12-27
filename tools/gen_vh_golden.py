@@ -9,15 +9,14 @@
   - ``python/adm/scf/potential.py::calc_vhartree``。
 即任务卡硬门「C++ == Python ~1e-12」。Python 侧不因本卡改动。
 
-与本 rank 相关的只有**索引划分**（``planewave_mpi.decompose_sticks``，与 wave-3/02/03 同一份
-T005 输入）：g_cart/g2/kinetic/rho_g/vh_g 都是逐 G 的量、与 rank 无关，故按全局球内数组算一次，
-再取本 rank 局部系数序（``ig2isz`` 升序，= ``decompose_sticks`` 的 ``ig2npt`` 序列）的子集。
+与本 rank 相关的只有**索引划分**（T005 输入）：g_cart/g2/kinetic/rho_g/vh_g 都是逐 G 的量、
+与 rank 无关，故按全局球内数组算一次，再取本 rank 局部系数序（``ig2isz`` 升序）的子集。
+划分数学消费生产侧串行镜像 ``adm.session._mpi.layout_math``（见 ``tools/golden_partition.py``）；
+golden 数值参考本身是串行 Python（与 rank 无关）。
 
-用法（每个 rank 数各跑一次；同一份数据按 rank 切分，故必须用对应的 ``-n``）::
+用法（纯串行，一次生成全部 P；``planewave_mpi`` 已按 ADR-0061 退休）::
 
-    for P in 1 2 4; do
-      micromamba run -n abk-mpi mpiexec -n $P python tools/gen_vh_golden.py
-    done
+    micromamba run -n abk-py python tools/gen_vh_golden.py
 
 输出：``tests/data/vh/<case>_p<P>.txt``（数值 ``%.17g`` 落盘，可精确回读）。
 """
@@ -28,15 +27,15 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from mpi4py import MPI
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))
+sys.path.insert(0, str(REPO_ROOT / "tools"))
 
 from adm.scf import BOHR_PER_ANGSTROM  # noqa: E402  (须在 sys.path 修正后导入)
 from adm.scf import planewave as pw  # noqa: E402
-from adm.scf import planewave_mpi as pwm  # noqa: E402
 from adm.scf.potential import calc_vhartree  # noqa: E402
+from golden_partition import slab_layout, stick_layout  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "tests" / "data" / "vh"
 #: 密度系数种子（与 rank 无关：各 rank 只取自己那一列子集）。
@@ -90,13 +89,12 @@ def _format_int(values):
     return " ".join(str(int(value)) for value in np.asarray(values).ravel())
 
 
-def run_case(name, builder, cutoff, comm):
+def run_case(name, builder, cutoff, nrank):
     cell = np.asarray(builder(), dtype=np.float64)
     pws = pw.enumerate_planewaves(cell, cutoff)
     ngrid = pws["grid_shape"]
     npt = int(np.prod(ngrid))
-    slab = pwm.decompose_slab(ngrid, comm)
-    sticks = pwm.decompose_sticks(pws, comm)
+    slab = slab_layout(ngrid, nrank, 0)
     sphere = np.asarray(pws["sphere_index"], dtype=np.int64)
 
     # 全局球内密度系数：种子与 rank 无关（各 rank 只取自己那一份）。
@@ -112,24 +110,23 @@ def run_case(name, builder, cutoff, comm):
     g2 = np.asarray(pws["g2"], dtype=np.float64)
     kinetic = np.asarray(pws["kinetic"], dtype=np.float64)
 
-    local = np.asarray(sticks["ig2npt"], dtype=np.int64)  # 本 rank 局部系数序 → 网格展平下标
-    item = {
-        "ng": int(local.size),
-        "g_index_fft": np.asarray(sticks["ig2isz"], dtype=np.int64),
-        "miller": triples[local].ravel(),
-        "g_cart": g_cart[local].ravel(),
-        "g_squared": g2[local],
-        "kinetic": kinetic[local],
-        "rho_g": full_rho[local],
-        "vh_g": full_vh[local],
-    }
-    payload = {"ranks": comm.gather(item, root=0)}
-    comm.Barrier()
-    if comm.Get_rank() != 0:
-        return 0
+    ranks = []
+    for irank in range(nrank):
+        sticks = stick_layout(pws, nrank, irank)
+        local = np.asarray(sticks["ig2npt"], dtype=np.int64)  # 局部系数序 → 网格展平下标
+        ranks.append({
+            "ng": int(local.size),
+            "g_index_fft": np.asarray(sticks["ig2isz"], dtype=np.int64),
+            "miller": triples[local].ravel(),
+            "g_cart": g_cart[local].ravel(),
+            "g_squared": g2[local],
+            "kinetic": kinetic[local],
+            "rho_g": full_rho[local],
+            "vh_g": full_vh[local],
+        })
 
     stick_len, stick_columns = _sticks_layout(pws)
-    owner = np.asarray(sticks["owner"], dtype=np.int64)
+    owner = np.asarray(stick_layout(pws, nrank, 0)["owner"], dtype=np.int64)
     active = np.flatnonzero(owner >= 0)
     lines = [
         "version 1",
@@ -146,7 +143,7 @@ def run_case(name, builder, cutoff, comm):
         f"cutoff {cutoff:.17g}",
         "reciprocal " + _format_double(pws["reciprocal"]),
     ]
-    for rank, entry in enumerate(payload["ranks"]):
+    for rank, entry in enumerate(ranks):
         lines.append(f"rank {rank}")
         lines.append(f"ng {entry['ng']}")
         lines.append(
@@ -160,19 +157,16 @@ def run_case(name, builder, cutoff, comm):
         lines.append(f"vh_g {entry['vh_g'].size} " + _format_complex(entry["vh_g"]))
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    path = OUTPUT_DIR / f"{name}_p{comm.Get_size()}.txt"
+    path = OUTPUT_DIR / f"{name}_p{nrank}.txt"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"wrote {path.relative_to(REPO_ROOT)}", flush=True)
     return 0
 
 
 def main():
-    comm = MPI.COMM_WORLD
-    for name, builder, cutoff, ranks in CASES:
-        if comm.Get_size() not in ranks:
-            continue
-        run_case(name, builder, cutoff, comm)
-        comm.Barrier()
+    for name, builder, cutoff, rank_counts in CASES:
+        for nrank in rank_counts:
+            run_case(name, builder, cutoff, nrank)
     return 0
 
 

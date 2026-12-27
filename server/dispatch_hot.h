@@ -46,7 +46,9 @@
 //   热点 op 的 status ∈
 //     · `0`                           成功（结果字段按 M1 §B/T4 tuple 形状给出）
 //     · **核状态枚举值**（`DavidsonStatus` / `RayleighRitzStatus` / `ForcesStatus`）原样透传，
-//       值域 0..6（`BAD_SHAPE`/`BAD_PARAM`/…；语义见 `include/adm/scf/*.h`）
+//       值域 0..7（`BAD_SHAPE`/`BAD_PARAM`/…/`NOT_CONVERGED`=7；语义见 `include/adm/scf/*.h`）；
+//       核结果态（含 NOT_CONVERGED）可携带结果字段（`[status, 字段…]`），错误/拒绝仍为
+//       `[status, message]`
 //     · **server 语义拒绝带 0x0100 起**（与核枚举值域不相交，client 据此区分"请求被拒"与
 //       "核返回失败"）：
 //         HOT_STATUS_NOT_READY   = 0x0100  驻留就绪态/次序不符（缺 prepare_*、ik 越界）

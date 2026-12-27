@@ -2,7 +2,7 @@
 
 每个原语都拿"同一份驻留输入"分别喂 C++ 绑定与 numpy 参考实现，逐位比较：
 eigensolve 用 Rayleigh 商自洽 + 最低带对 davidson oracle；hpsi/rho/potential/fft/forces
-直接对 oracle。caller-out tuple 形状（eigensolve 3 元、rayleigh_ritz 4 元、forces 2 元）
+直接对 oracle。caller-out tuple 形状（eigensolve 4 元、rayleigh_ritz 4 元、forces 2 元）
 也作为 contract 钉死。eigensolve-OK 的自动 accept 单独用 ping-pong 指针验证。
 """
 
@@ -34,6 +34,7 @@ from si_fixtures import (
     write_initial_guess,
 )
 from adm import _core
+from adm.scf.davidson import DEFAULT_RESIDUAL_TOLERANCE
 from adm.scf import (
     calc_forces,
     davidson,
@@ -83,7 +84,7 @@ def staged(si_pseudopotential, si_basis):
     wfc = np.asarray(session.wfc(0)).copy()
     rho_full = density_from_wfc(session, 0)
     session.rho_from_wfc(0, session.wfc(0), SI_OCCUPATION)
-    session.hpsi(0, session.wfc(0), session.hpsi_apply(0))
+    session.hpsi(0, session.wfc(0), None)
     hpsi_applied = np.asarray(session.hpsi_apply(0)).copy()
     rr_result = session.rayleigh_ritz(0, SI_NBAND)
     front_after_rr = np.asarray(session.wfc(0)).copy()
@@ -137,10 +138,13 @@ def staged(si_pseudopotential, si_basis):
 
 def test_eigensolve_caller_out_and_self_consistency(staged) -> None:
     session = staged["session"]
-    status, converged, niter = staged["eigensolve"]
+    status, converged, niter, residual_norms = staged["eigensolve"]
     assert status == _core.binding.DavidsonStatus.OK
     assert converged.shape == (SI_NBAND,)
     assert converged.dtype == np.dtype(np.bool_)
+    assert residual_norms.shape == (SI_NBAND,)
+    assert residual_norms.dtype == np.dtype(np.float64)
+    assert np.all(residual_norms < DEFAULT_RESIDUAL_TOLERANCE)
     assert int(niter) >= 1
     evals = np.asarray(session.evals(0)).copy()
     assert np.all(np.diff(evals) >= 0.0)
@@ -177,7 +181,7 @@ def test_eigensolve_lowest_band_matches_davidson_oracle(staged) -> None:
     initial = np.zeros((SI_NBAND, map_wave.ngmax), dtype=np.complex128)
     picks = np.argsort(np.asarray(session.kinetic(0)))[:SI_NBAND]
     initial[np.arange(SI_NBAND), picks] = 1.0
-    evals_oracle, _psi, _hpsi, _niter, _converged = davidson(
+    evals_oracle, _psi, _hpsi, _niter, _converged, _residual = davidson(
         apply_h,
         initial,
         SI_NBAND,
@@ -197,27 +201,64 @@ def test_eigensolve_ok_accepts_back_buffer(staged) -> None:
     assert not staged["accept_kept_front"]
 
 
-def test_eigensolve_non_ok_keeps_front() -> None:
+def test_eigensolve_non_ok_keeps_front(si_pseudopotential, si_basis) -> None:
+    """真秩亏（ADR-0083 D13）：残差未过门但预条件扩增方向范数 < 1e-12 ⇒ RANK_DEFICIENT 且不换 front。
+
+    旧测试用「零 H」触发秩亏；新语义下零 H 残差为零 ⇒ 首轮残差门判收敛（见 davidson 专测）。
+    这里用极大动能（P≈2e12）配非零势：残差 O(V) 远大于残差门，但预条件后范数 ≪ 1e-12 ⇒ 真秩亏。
+    """
     session = make_session()
     session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
     session.allocate_kb(SI_ANGULAR, 2)
     session.allocate_rho()
     session.allocate_potential()
-    session.potential_grid_field()[:] = 0.0
+    init_gplusk_ekin_kb(session, si_basis, si_pseudopotential)
+    npt = int(np.prod(si_basis["grid_shape"]))
+    potential_staging(session, si_basis, np.full(npt, 0.1), si_pseudopotential)
+    kinetic = np.asarray(session.kinetic(0), dtype=np.float64)
+    session.push_kinetic(0, np.full_like(kinetic, 1e12))
     write_initial_guess(session, 0)
-    session.kb_p(0)[:] = 0.0
-    session._impl._context.push_kb_c_block(0, np.zeros(session.kb_rank * session.kb_rank))
     front_before = session.wfc(0)
-    status, _converged, _niter = session.eigensolve(
+    status, converged, _niter, residual_norms = session.eigensolve(
         0, SI_NBAND, 1e-12, 10, SI_EXPANSION, session.kinetic(0).size
     )
     assert status == _core.binding.DavidsonStatus.RANK_DEFICIENT
     assert np.shares_memory(session.wfc(0), front_before)
+    assert not np.any(converged)
+    assert np.all(residual_norms > DEFAULT_RESIDUAL_TOLERANCE)
+
+
+def test_eigensolve_not_converged_status_exposes_diagnostics(si_pseudopotential, si_basis) -> None:
+    """max_iterations 未收敛 ⇒ NOT_CONVERGED 状态码 + 逐带收敛位/残差范数诊断（ADR-0083 D3）。"""
+    session = make_session()
+    session.allocate_eigensolve(SI_NBAND, SI_EXPANSION)
+    session.allocate_kb(SI_ANGULAR, 2)
+    session.allocate_rho()
+    session.allocate_potential()
+    init_gplusk_ekin_kb(session, si_basis, si_pseudopotential)
+    npt = int(np.prod(si_basis["grid_shape"]))
+    potential_staging(session, si_basis, np.full(npt, 0.1), si_pseudopotential)
+    ng = int(session.wave_count(0))
+    rng = np.random.default_rng(20261225)
+    raw = rng.normal(size=(ng, SI_NBAND)) + 1j * rng.normal(size=(ng, SI_NBAND))
+    q, _ = np.linalg.qr(raw)
+    session.push_wfc(0, q.conj().T)
+    front_before = session.wfc(0)
+    status, converged, niter, residual_norms = session.eigensolve(
+        0, SI_NBAND, 1e-12, 1, SI_EXPANSION, ng
+    )
+    assert status == _core.binding.DavidsonStatus.NOT_CONVERGED
+    assert int(niter) == 1
+    assert converged.shape == (SI_NBAND,) and not np.any(converged)
+    assert residual_norms.shape == (SI_NBAND,)
+    assert np.all(residual_norms > DEFAULT_RESIDUAL_TOLERANCE)
+    # NOT_CONVERGED 是有效核结果态：末轮 Ritz 矢量已 accept（front 换指针），不是失败残留
+    assert not np.shares_memory(session.wfc(0), front_before)
 
 
 def test_hpsi_matches_oracle(staged) -> None:
     session = staged["session"]
-    session.hpsi(0, session.wfc(0), session.hpsi_apply(0))
+    session.hpsi(0, session.wfc(0), None)
     got = np.asarray(session.hpsi_apply(0)).copy()
     reference = hpsi_reference(
         session, staged["basis"], 0, np.asarray(session.wfc(0)), staged["staging"]["potential_g"]
@@ -256,13 +297,13 @@ def test_fft_roundtrip_matches_oracle(staged) -> None:
     basis = staged["basis"]
     rows = density_rows(session)
     g_rows = density_g_rows(session)
-    session.rho_complex()[:] = session.rho_grid()
-    session.grid_to_g(session.rho_complex(), session.rho_g())
+    session.push_rho_complex(session.rho_grid())
+    session.grid_to_g(None, None)
     rho_grid_full = scatter_rows(session.rho_grid(), rows, basis["npt"])
     reference_g = fft_grid_to_g(rho_grid_full, basis["grid_shape"])
     assert np.allclose(gather_rows(session.rho_g(), g_rows), reference_g, rtol=HOUSE_RTOL, atol=1e-14)
 
-    session.g_to_grid(session.rho_g(), session.rho_complex())
+    session.g_to_grid(None, None)
     assert np.allclose(session.rho_complex(), session.rho_grid(), rtol=HOUSE_RTOL, atol=1e-13)
 
 
@@ -301,7 +342,7 @@ def non_gamma(si_pseudopotential, si_basis):
     rho_guess = density_from_wfc(session, 0)
     session.rho_from_wfc(0, session.wfc(0), SI_OCCUPATION)
     staging = potential_staging(session, si_basis, rho_guess, si_pseudopotential)
-    status_1, _converged, _niter = session.eigensolve(
+    status_1, _converged, _niter, _residual = session.eigensolve(
         1, SI_NBAND, EIGEN_TOL, 100, SI_EXPANSION, session.map_wave(1).ngmax
     )
     return {
@@ -326,7 +367,7 @@ def test_non_gamma_sphere_and_hpsi(non_gamma) -> None:
     assert non_gamma["status_1"] == _core.binding.DavidsonStatus.OK
 
     wfc = np.asarray(session.wfc(1)).copy()
-    session.hpsi(1, wfc, session.hpsi_apply(1))
+    session.hpsi(1, wfc, None)
     reference = hpsi_reference(session, basis, 1, wfc, non_gamma["staging"]["potential_g"])
     assert np.allclose(np.asarray(session.hpsi_apply(1)), reference, rtol=HOUSE_RTOL, atol=1e-14)
 

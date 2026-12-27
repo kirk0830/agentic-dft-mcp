@@ -132,8 +132,10 @@ def _add_item(
         if kind == CUSTOM_KIND and str(item.get("structure") or "")
         else None
     )
+    strategy = None if kind == CUSTOM_KIND else item.get("strategy")
     return session.edit_operator_expression(  # type: ignore[attr-defined]
-        "add", name=str(item["name"]), kind=kind, contract=contract, table=table
+        "add", name=str(item["name"]), kind=kind, contract=contract, table=table,
+        strategy=strategy,
     )
 
 
@@ -151,8 +153,12 @@ def _replace_expression(
         kind = str(item["kind"])
         existing = _items_by_name(view).get(name)
         if existing is not None:
-            if str(existing["kind"]) == kind and kind != CUSTOM_KIND:
-                continue  # reset 已给出同一内置声明（项名+kind 相同即逐字相同）
+            if (
+                str(existing["kind"]) == kind
+                and kind != CUSTOM_KIND
+                and str(existing.get("strategy") or "") == str(item.get("strategy") or "")
+            ):
+                continue  # reset 已给出同一内置声明（项名+kind+strategy 相同即逐字相同）
             view = session.edit_operator_expression("remove", name=name)  # type: ignore[attr-defined]
         view = _add_item(session, item, tables)
     for name in [name for name in _items_by_name(view) if name not in keep]:

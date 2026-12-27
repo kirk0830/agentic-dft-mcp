@@ -1,8 +1,8 @@
 """生成 C++ 共线自旋极化 LDA 内核 ``calc_exc_vxc_spin`` 的 **Python 对照基准**（任务卡 BL-spin-01）。
 
-被测实现：``include/adm/scf/potential.h`` 的 ``calc_exc_vxc_spin``（C++ 直调 libxc 5.2.3，
+被测实现：``include/adm/scf/potential.h`` 的 ``calc_exc_vxc_spin``（C++ 直调 libxc 7.2.1，
 ``nspin = 2``、rho/vrho 按格点交错）。对照基线：``python/adm/scf/potential.py`` 的
-``calc_exc_vxc_lda_spin``（ctypes 包**同一个** ``libxc.so.9`` 5.2.3，ADR-0031）。二者同源，
+``calc_exc_vxc_lda_spin``（ctypes 包**同一个** ``libxc.so.15`` 7.2.1，ADR-0031）。二者同源，
 故这是「Python libxc nspin=2 == C++ libxc nspin=2」的逐位/紧容差硬门。
 
 总密度不重新生成：直接读 ``tests/data/xc/<case>_p<P>.txt``（wave-3/05 硬编码 PZ 基准）里的

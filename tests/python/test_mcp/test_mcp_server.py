@@ -2,8 +2,8 @@
 
 三块内容（任务卡 ``docs/tasks/wave-5/16c-3-mcp-server-wiring.md`` 验收标准 1）：
 
-1. **tool 面清单**：``tools/list`` 逐名等于 :data:`adm.mcp.server.TOOL_NAMES`（54 = 12 session +
-   1 算符表达式 + 3 admmod 持久化 + 6 备料 + 11 热点核 + 15 非热点 + 2 数据平面 + 1 性能理智 + 3 skill/验证），description 非空、
+1. **tool 面清单**：``tools/list`` 逐名等于 :data:`adm.mcp.server.TOOL_NAMES`（77 = 14 core +
+   1 算符表达式 + 3 admmod 持久化 + 7 备料 + 21 热点核 + 18 非热点 + 2 数据平面 + 6 validation + 3 始终可见），description 非空、
    带物理要素与可供性（ADR-0042 D5：描述取自原语 docstring，禁另写一份），且带会话的 tool 首参是
    ``session_id``。
 2. **数据平面回环**：``inspect_field`` → ``push_field`` 同名回写（小数组内联往返不丢值）。
@@ -58,23 +58,23 @@ def _run(coroutine_factory):
 
 
 def test_tools_list_matches_tool_names() -> None:
-    """``tools/list`` 的 54 个名字 + 导航 tool 与顺序逐字等于 :data:`TOOL_NAMES`（注册序即清单序）。"""
+    """``tools/list`` 的全部名字 + 导航 tool 与顺序逐字等于 :data:`TOOL_NAMES`（注册序即清单序）。"""
 
     async def scenario() -> list[object]:
         async with Client(build_server()) as client:
             return await Bridge(client).listing()
 
     tools = _run(scenario)
-    # pytestmark 的 enable_all_groups fixture 让 server 看全量 tool 面：55 个 _SPEC tool +
+    # pytestmark 的 enable_all_groups fixture 让 server 看全量 tool 面：TOOL_COUNT 个 _SPEC tool +
     # 始终可见的 select_tool_group。
-    assert len(tools) == TOOL_COUNT + 1 == 59
+    assert len(tools) == TOOL_COUNT + 1
     assert tuple(tool.name for tool in tools) == TOOL_NAMES + ("select_tool_group",)
-    # run_scf 是冻结 oracle、fill_forces_staging 是内部组合：都不在 tool 面上（ADR-0042 D2 折叠裁决）。
+    # run 是冻结 oracle、fill_forces_staging 是内部组合：都不在 tool 面上（ADR-0042 D2 折叠裁决）。
     names = {tool.name for tool in tools}
-    assert "run_scf" not in names
+    assert "run" not in names
     assert "fill_forces_staging" not in names
-    # 对称性两 tool 在面上（wave-8/19d）：备料探测 + 会话群平均。
-    assert {"calc_symmetry_ops", "symmetrize_rho_g"} <= names
+    # 对称性四 tool 在面上（wave-8/19d + SI-1 + SI-2）：备料探测 + ir-k 折叠 + 统一密度对称化/力投影。
+    assert {"calc_symmetry_ops", "calc_ir_kpoints", "symmetrize_rho_g", "symmetrize_forces"} <= names
 
 
 def test_tool_descriptions_carry_physics_and_affordances() -> None:
@@ -87,16 +87,14 @@ def test_tool_descriptions_carry_physics_and_affordances() -> None:
             return {name: bridge.describe(name) for name in TOOL_NAMES}
 
     descriptions = _run(scenario)
-    # 元信息 tool（反馈/导航）不产出物理数据，不带可供性摘要。
-    no_affordances = {"submit_feedback", "select_stage", "list_tools_paged"}
+    # 元信息/导航 tool 也补上可供性建议面（导航解锁后该调谁），同一 description 契约。
     for name, text in descriptions.items():
         assert text.strip(), f"{name} 没有 description"
-        if name not in no_affordances:
-            assert "可供性" in text, f"{name} 缺可供性摘要"
+        assert "可供性" in text, f"{name} 缺可供性摘要"
     # 物理要素抽查：能量类带 Hartree、力类带 Hartree/Bohr、数据平面写"大数组只回句柄"。
     assert "Hartree" in descriptions["calc_energy"]
     assert "Hartree" in descriptions["solve_warm"]
-    assert "Hartree" in descriptions["run_scf_to_convergence"]
+    assert "Hartree" in descriptions["run_to_convergence"]
     assert "Hartree/Bohr" in descriptions["forces"]
     assert "句柄" in descriptions["inspect_field"]
     assert "Bohr" in descriptions["setup"]
@@ -125,7 +123,10 @@ def test_tools_list_schemas_expose_session_id_first() -> None:
         "estimate_nbands",
         "calc_vnn",
         "calc_symmetry_ops",
+        "calc_ir_kpoints",
         "check_rho_e_conv",
+        # 纯标量函数（无状态，agent 持 ethr_prev 跨轮；ADR-0083 D8）：不作用于某个已有会话。
+        "get_davidson_conv_thr",
         # admmod 枚举：不作用于某个已有会话（save/load 要 session_id，list 不要）。
         "list_mods",
         "validate_forces_fd",

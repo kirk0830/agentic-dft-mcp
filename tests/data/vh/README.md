@@ -11,15 +11,14 @@
 - 参考实现：`python/adm/scf/planewave.py::enumerate_planewaves`（`reciprocal = 2π·inv(cell).T`、
   `g_cart = triples @ reciprocal`、`g2 = |g_cart|²`、`kinetic = g2/2`）与
   `python/adm/scf/potential.py::calc_vhartree`（`vh = 4πρ/|G|²`，`G=0 → 0`）。Python 侧**不**因本卡改动。
-- 生成命令（仓库根目录，P 必须与文件后缀一致）：
+- 生成命令（仓库根目录；纯串行，一次生成全部 P；生成器已切除 MPI 参考，串行再生可用，
+  ADR-0061）：
 
   ```
-  module load abk
-  for P in 1 2 4; do
-    micromamba run -n abk-mpi mpiexec -n $P python tools/gen_vh_golden.py
-  done
+  micromamba run -n abk-py python tools/gen_vh_golden.py
   ```
-- 只有**索引划分**与 rank 有关（`planewave_mpi.decompose_sticks`，与 wave-3/02/03 同一份 T005 输入）；
+- 只有**索引划分**与 rank 有关（串行划分表，与 wave-3/02/03 同一份 T005 输入；划分数学来自
+  `adm.session._mpi.layout_math`，见 `tools/golden_partition.py`，`planewave_mpi` 已退休）；
   `g_cart / g2 / kinetic / rho_g / vh_g` 都是逐 G 的量，故按全局球内数组算一次、再取本 rank 局部
   系数序（`ig2isz` 升序）的子集。`miller` 是有符号整数指标 `(h,k,l)`（FFT 频率序），
   **不是**网格下标——`calc_g_squared_kinetic` 用它做 `M @ reciprocal`。

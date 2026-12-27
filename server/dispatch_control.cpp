@@ -3,8 +3,11 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "adm/parallel/communication_domain.h"
@@ -25,6 +28,29 @@ constexpr std::uint64_t MAX_THREADS = 1024;
 //: 能带数防御上限（防病态请求触发巨量分配；物理上远小于此）。
 constexpr std::uint64_t MAX_BAND = 1u << 16;
 //: 数组元素数防御上限之外的形状检查都交给 codec（先校验后分配）。
+
+// ---- 出站数组块（与 dispatch_hot.cpp 的同类 server 局部助手同形） -------------------------
+template <typename Value>
+ArrayBlock block_of(std::uint8_t dtype_code, std::initializer_list<std::uint64_t> shape,
+                    const Value* data, std::size_t count) {
+    ArrayBlock block;
+    block.dtype_code = dtype_code;
+    block.flags = ARRAY_FLAG_CONTIGUOUS;
+    block.shape.assign(shape.begin(), shape.end());
+    block.data.resize(count * sizeof(Value));
+    if (count != 0) {
+        std::memcpy(block.data.data(), data, block.data.size());
+    }
+    return block;
+}
+
+FieldValue array_field(ArrayBlock block) {
+    FieldValue value;
+    value.kind = FieldKind::ARRAY;
+    value.present = true;
+    value.array = std::move(block);
+    return value;
+}
 
 // 结构不符 = 协议错误（fail-fast，与 M1 codec「元素个数/类型不符」同口径）。
 [[noreturn]] void reject(const std::string& reason) {
@@ -236,7 +262,15 @@ void dispatch_prepare_kb(CpuCalculationContext& context, std::span<const FieldVa
             return;
         }
     }
-    context.prepare_kb(angular, static_cast<std::size_t>(natom));
+    // MS-C1：forces 已备料且物种列偏移总秩 != kb rank 时 C++ 显式抛 std::invalid_argument；
+    // 转可恢复 BAD_REQUEST（禁异常逃出 dispatch，否则服务端进程死亡）。全 rank 同输入同判定。
+    try {
+        context.prepare_kb(angular, static_cast<std::size_t>(natom));
+    } catch (const std::invalid_argument& error) {
+        answer_status(OP_PREPARE_KB, SERVER_STATUS_BAD_REQUEST, error.what(), reply_op,
+                      reply_payload);
+        return;
+    }
     answer_success(OP_PREPARE_KB, reply_op, reply_payload);
 }
 
@@ -541,6 +575,453 @@ void dispatch_prepare_kb_pwproj(CpuCalculationContext& context,
     answer_success(OP_PREPARE_KB_PWPROJ, reply_op, reply_payload);
 }
 
+// ---- wave-18/B1：mask 径向表槽位备料（逐物种定尺；内容由 PUSH_FIELD 下行） ------------------
+
+void dispatch_prepare_mask_radial(CpuCalculationContext& context,
+                                  std::span<const FieldValue> fields, std::uint32_t& reply_op,
+                                  std::vector<std::uint8_t>& reply_payload) {
+    // 就绪检查先于字段解码（与 field_io 两个 exchange dispatcher 对齐：未就绪先回 NOT_READY，
+    // 不因错误载荷先抛协议错）。
+    if (!context.setup_done()) {
+        answer_status(OP_PREPARE_MASK_RADIAL, SERVER_STATUS_CONFLICT,
+                      "PREPARE_MASK_RADIAL 须在 SETUP 之后", reply_op, reply_payload);
+        return;
+    }
+    const std::uint64_t nspecies =
+        unsigned_of(typed_field(fields, 0, FieldKind::U32, "PREPARE_MASK_RADIAL"),
+                    "PREPARE_MASK_RADIAL nspecies");
+    const FieldValue& sizes_field =
+        typed_field(fields, 1, FieldKind::RAGGED, "PREPARE_MASK_RADIAL");
+    if (nspecies < 1) {
+        answer_status(OP_PREPARE_MASK_RADIAL, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_MASK_RADIAL 的 nspecies 至少为 1", reply_op, reply_payload);
+        return;
+    }
+    if (sizes_field.items.size() != nspecies) {
+        answer_status(OP_PREPARE_MASK_RADIAL, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_MASK_RADIAL 的 mask_sizes 项数须等于 nspecies", reply_op,
+                      reply_payload);
+        return;
+    }
+    std::vector<std::size_t> mask_sizes;
+    mask_sizes.reserve(nspecies);
+    for (const ArrayBlock& item : sizes_field.items) {
+        if (item.dtype_code != DTYPE_INT32 || item.data.size() != sizeof(std::int32_t)) {
+            answer_status(OP_PREPARE_MASK_RADIAL, SERVER_STATUS_BAD_REQUEST,
+                          "mask_sizes 每项须为 1 元素 int32（nmesh 形态）", reply_op,
+                          reply_payload);
+            return;
+        }
+        std::int32_t size = 0;
+        std::memcpy(&size, item.data.data(), sizeof(size));
+        if (size < 1) {
+            answer_status(OP_PREPARE_MASK_RADIAL, SERVER_STATUS_BAD_REQUEST,
+                          "mask_sizes 每项须为正", reply_op, reply_payload);
+            return;
+        }
+        if (static_cast<std::size_t>(size) > MASK_RADIAL_LIMIT) {
+            answer_status(OP_PREPARE_MASK_RADIAL, SERVER_STATUS_BAD_REQUEST,
+                          "mask_sizes 每项超出上界 " + std::to_string(MASK_RADIAL_LIMIT) +
+                              "（防失误/恶意帧触发巨量驻留分配）",
+                          reply_op, reply_payload);
+            return;
+        }
+        mask_sizes.push_back(static_cast<std::size_t>(size));
+    }
+    context.prepare_mask_radial(static_cast<std::size_t>(nspecies), mask_sizes);
+    answer_success(OP_PREPARE_MASK_RADIAL, reply_op, reply_payload);
+}
+
+// ---- wave-21/E3（ADR-0062 K3）：小盒几何槽位备料（盒自有格点五场由 PUSH_FIELD 下行） ----------
+// wave-22/B5-del（ADR-0064 D6.5）：旧全局子集几何的 offsets/nimage 两槽退役，payload 缩为
+// `[nbox u32, box_grid_offsets int64 array]`（盒自有格点 prod(n_a) 前缀和）。
+
+void dispatch_prepare_boxes(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                            std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    if (!context.setup_done()) {
+        answer_status(OP_PREPARE_BOXES, SERVER_STATUS_CONFLICT, "PREPARE_BOXES 须在 SETUP 之后",
+                      reply_op, reply_payload);
+        return;
+    }
+    const std::uint64_t box_count = unsigned_of(
+        typed_field(fields, 0, FieldKind::U32, "PREPARE_BOXES"), "PREPARE_BOXES nbox");
+    const FieldValue& grid_offsets_field =
+        typed_field(fields, 1, FieldKind::ARRAY, "PREPARE_BOXES");
+    const std::vector<std::int64_t> raw_grid_offsets =
+        values_of<std::int64_t>(array_of(grid_offsets_field, "PREPARE_BOXES box_grid_offsets"),
+                                DTYPE_INT64, "PREPARE_BOXES box_grid_offsets");
+    if (box_count < 1 || raw_grid_offsets.size() != box_count + 1) {
+        answer_status(OP_PREPARE_BOXES, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_BOXES 的 box_grid_offsets 长度须为 nbox + 1（nbox >= 1）", reply_op,
+                      reply_payload);
+        return;
+    }
+    std::vector<std::size_t> grid_offsets;
+    grid_offsets.reserve(raw_grid_offsets.size());
+    for (const std::int64_t value : raw_grid_offsets) {
+        if (value < 0) {
+            answer_status(OP_PREPARE_BOXES, SERVER_STATUS_BAD_REQUEST,
+                          "PREPARE_BOXES 的 box_grid_offsets 不得含负值（前缀和）", reply_op,
+                          reply_payload);
+            return;
+        }
+        grid_offsets.push_back(static_cast<std::size_t>(value));
+    }
+    if (grid_offsets[0] != 0U) {
+        answer_status(OP_PREPARE_BOXES, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_BOXES 的 box_grid_offsets[0] 须为 0", reply_op, reply_payload);
+        return;
+    }
+    for (std::size_t box = 1U; box < grid_offsets.size(); ++box) {
+        if (grid_offsets[box] < grid_offsets[box - 1U]) {
+            answer_status(OP_PREPARE_BOXES, SERVER_STATUS_BAD_REQUEST,
+                          "PREPARE_BOXES 的 box_grid_offsets 须非递减（前缀和）", reply_op,
+                          reply_payload);
+            return;
+        }
+    }
+    if (grid_offsets.back() > BOX_GEOMETRY_LIMIT || box_count > BOX_GEOMETRY_LIMIT / 3U) {
+        answer_status(OP_PREPARE_BOXES, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_BOXES 的盒自有格点总数或盒数超出上界 " +
+                          std::to_string(BOX_GEOMETRY_LIMIT),
+                      reply_op, reply_payload);
+        return;
+    }
+    context.prepare_boxes(grid_offsets);
+    answer_success(OP_PREPARE_BOXES, reply_op, reply_payload);
+}
+
+// ---- wave-22/B6a-1a（ADR-0064 D6.5）：盒→rank 划分计划驻留槽（Python 构建 + 一次下推） ----
+// payload = `[nrank u32, nbox u32, positions_key u64, declaration_key u64,
+//             owned_ranges int64 array (2·nrank), route int64 array (nbox)]`；
+// 回复 = `build_count` u64（同值不重建，计数不变；C++ 只消费，不推导计划）。
+void dispatch_prepare_box_rank(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                               std::uint32_t& reply_op,
+                               std::vector<std::uint8_t>& reply_payload) {
+    if (!context.setup_done() || !context.boxes_ready()) {
+        answer_status(OP_PREPARE_BOX_RANK, SERVER_STATUS_CONFLICT,
+                      "PREPARE_BOX_RANK 须在 SETUP + PREPARE_BOXES 之后", reply_op,
+                      reply_payload);
+        return;
+    }
+    const std::uint64_t nrank =
+        unsigned_of(typed_field(fields, 0, FieldKind::U32, "PREPARE_BOX_RANK"),
+                    "PREPARE_BOX_RANK nrank");
+    const std::uint64_t box_count =
+        unsigned_of(typed_field(fields, 1, FieldKind::U32, "PREPARE_BOX_RANK"),
+                    "PREPARE_BOX_RANK nbox");
+    const std::uint64_t positions_key =
+        unsigned_of(typed_field(fields, 2, FieldKind::U64, "PREPARE_BOX_RANK"),
+                    "PREPARE_BOX_RANK positions_key");
+    const std::uint64_t declaration_key =
+        unsigned_of(typed_field(fields, 3, FieldKind::U64, "PREPARE_BOX_RANK"),
+                    "PREPARE_BOX_RANK declaration_key");
+    const std::vector<std::int64_t> raw_ranges =
+        values_of<std::int64_t>(array_of(fields[4], "PREPARE_BOX_RANK owned_ranges"), DTYPE_INT64,
+                                "PREPARE_BOX_RANK owned_ranges");
+    const std::vector<std::int64_t> raw_route =
+        values_of<std::int64_t>(array_of(fields[5], "PREPARE_BOX_RANK route"), DTYPE_INT64,
+                                "PREPARE_BOX_RANK route");
+    if (nrank < 1U || raw_ranges.size() != nrank * 2U || raw_route.size() != box_count ||
+        box_count != context.boxes_count()) {
+        answer_status(OP_PREPARE_BOX_RANK, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_BOX_RANK 的 nrank/nbox 或 owned_ranges(2·nrank)/route(nbox) 长度不符",
+                      reply_op, reply_payload);
+        return;
+    }
+    std::vector<std::size_t> owned_ranges;
+    owned_ranges.reserve(raw_ranges.size());
+    for (const std::int64_t value : raw_ranges) {
+        if (value < 0) {
+            answer_status(OP_PREPARE_BOX_RANK, SERVER_STATUS_BAD_REQUEST,
+                          "PREPARE_BOX_RANK 的 owned_ranges 不得含负值", reply_op, reply_payload);
+            return;
+        }
+        owned_ranges.push_back(static_cast<std::size_t>(value));
+    }
+    std::vector<std::size_t> route;
+    route.reserve(raw_route.size());
+    for (const std::int64_t value : raw_route) {
+        if (value < 0) {
+            answer_status(OP_PREPARE_BOX_RANK, SERVER_STATUS_BAD_REQUEST,
+                          "PREPARE_BOX_RANK 的 route 不得含负值", reply_op, reply_payload);
+            return;
+        }
+        route.push_back(static_cast<std::size_t>(value));
+    }
+    std::uint64_t build_count = 0U;
+    try {
+        build_count = context.prepare_box_rank_plan(
+            static_cast<std::size_t>(nrank), owned_ranges, route, positions_key, declaration_key);
+    } catch (const std::invalid_argument& error) {
+        answer_status(OP_PREPARE_BOX_RANK, SERVER_STATUS_BAD_REQUEST, error.what(), reply_op,
+                      reply_payload);
+        return;
+    }
+    FieldValue count_field;
+    count_field.kind = FieldKind::U64;
+    count_field.present = true;
+    count_field.integer = static_cast<std::int64_t>(build_count);
+    reply_op = adm::reply_op(OP_PREPARE_BOX_RANK);
+    reply_payload = encode_reply(OP_PREPARE_BOX_RANK, 0, std::span<const FieldValue>(&count_field, 1), "");
+}
+
+// ---- wave-21/E4（ADR-0062 K2）：球格点求积表槽位备料（两表随请求下行） ------------------------
+
+void dispatch_prepare_box_spherical(CpuCalculationContext& context,
+                                    std::span<const FieldValue> fields, std::uint32_t& reply_op,
+                                    std::vector<std::uint8_t>& reply_payload) {
+    if (!context.setup_done()) {
+        answer_status(OP_PREPARE_BOX_SPHERICAL, SERVER_STATUS_CONFLICT,
+                      "PREPARE_BOX_SPHERICAL 须在 SETUP 之后", reply_op, reply_payload);
+        return;
+    }
+    const std::vector<double> points =
+        values_of<double>(array_of(fields[0], "PREPARE_BOX_SPHERICAL box_spherical_points"),
+                          DTYPE_FLOAT64, "PREPARE_BOX_SPHERICAL box_spherical_points");
+    const std::vector<double> weights =
+        values_of<double>(array_of(fields[1], "PREPARE_BOX_SPHERICAL box_spherical_weights"),
+                          DTYPE_FLOAT64, "PREPARE_BOX_SPHERICAL box_spherical_weights");
+    if (points.size() % 3U != 0U || weights.size() * 3U != points.size() || points.empty()) {
+        answer_status(OP_PREPARE_BOX_SPHERICAL, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_BOX_SPHERICAL 的 points 须为 (npoint,3) 展平且 weights 长 npoint"
+                      "（npoint >= 1）",
+                      reply_op, reply_payload);
+        return;
+    }
+    if (points.size() / 3U > BOX_GEOMETRY_LIMIT) {
+        answer_status(OP_PREPARE_BOX_SPHERICAL, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_BOX_SPHERICAL 的球格点总数超出上界 " +
+                          std::to_string(BOX_GEOMETRY_LIMIT),
+                      reply_op, reply_payload);
+        return;
+    }
+    context.prepare_box_spherical(points, weights);
+    answer_success(OP_PREPARE_BOX_SPHERICAL, reply_op, reply_payload);
+}
+
+// ---- wave-22/B2a（ADR-0056 §11 / ADR-0064 D6.5）：S1/S2 盒缓存表驻留侧构建 ---------------
+// 纯 C++ 构建（无 host 大数组下行）：payload 只有标量元数据 + mask 径向小表 + 两个 key；
+// 回复 = (S1 构造计数, S2 重建计数) u64 两字段（计量硬门）。全部 `std::invalid_argument`
+// 触发条件在此以可恢复语义拒绝（含末端 catch，逐 rank 同帧 ⇒ 同状态回复）。
+void dispatch_prepare_box_cache(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                                std::uint32_t& reply_op,
+                                std::vector<std::uint8_t>& reply_payload) {
+    if (!context.setup_done() || !context.forces_ready() || !context.pwproj_ready() ||
+        !context.boxes_ready()) {
+        answer_status(OP_PREPARE_BOX_CACHE, SERVER_STATUS_CONFLICT,
+                      "PREPARE_BOX_CACHE 须在 SETUP + PREPARE_FORCES + PREPARE_PWPROJ + "
+                      "PREPARE_BOXES 之后",
+                      reply_op, reply_payload);
+        return;
+    }
+    const std::vector<std::int32_t> species_input =
+        values_of<std::int32_t>(array_of(fields[0], "PREPARE_BOX_CACHE box_species"), DTYPE_INT32,
+                                  "PREPARE_BOX_CACHE box_species");
+    const std::vector<double> cutoff_by_species =
+        values_of<double>(array_of(fields[1], "PREPARE_BOX_CACHE rc_by_species"), DTYPE_FLOAT64,
+                          "PREPARE_BOX_CACHE rc_by_species");
+    const std::vector<std::int64_t> spherical_input =
+        values_of<std::int64_t>(array_of(fields[2], "PREPARE_BOX_CACHE spherical_offsets"),
+                                DTYPE_INT64, "PREPARE_BOX_CACHE spherical_offsets");
+    const FieldValue& nodes_field = typed_field(fields, 3, FieldKind::RAGGED, "PREPARE_BOX_CACHE");
+    const FieldValue& values_field = typed_field(fields, 4, FieldKind::RAGGED, "PREPARE_BOX_CACHE");
+    const std::uint64_t species_key =
+        unsigned_of(typed_field(fields, 5, FieldKind::U64, "PREPARE_BOX_CACHE"),
+                    "PREPARE_BOX_CACHE species_key");
+    const std::uint64_t box_key =
+        unsigned_of(typed_field(fields, 6, FieldKind::U64, "PREPARE_BOX_CACHE"),
+                    "PREPARE_BOX_CACHE box_key");
+    const double mask_parameter =
+        real_of(typed_field(fields, 7, FieldKind::F64, "PREPARE_BOX_CACHE"),
+                "PREPARE_BOX_CACHE eta");
+    const std::vector<double> beta_support_radii =
+        values_of<double>(array_of(fields[8], "PREPARE_BOX_CACHE beta_support_radii"),
+                          DTYPE_FLOAT64, "PREPARE_BOX_CACHE beta_support_radii");
+    const std::vector<double> box_points =
+        values_of<double>(array_of(fields[9], "PREPARE_BOX_CACHE box_points"), DTYPE_FLOAT64,
+                          "PREPARE_BOX_CACHE box_points");
+    const std::uint64_t box_refine =
+        unsigned_of(typed_field(fields, 10, FieldKind::U64, "PREPARE_BOX_CACHE"),
+                    "PREPARE_BOX_CACHE box_refine");
+    const std::vector<double> box_anchor_centers =
+        values_of<double>(array_of(fields[11], "PREPARE_BOX_CACHE box_anchor_centers"),
+                          DTYPE_FLOAT64, "PREPARE_BOX_CACHE box_anchor_centers");
+    const std::size_t nspecies = cutoff_by_species.size();
+    if (species_input.size() != context.boxes_count()) {
+        answer_status(OP_PREPARE_BOX_CACHE, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_BOX_CACHE 的 box_species 长度须等于盒数（" +
+                          std::to_string(context.boxes_count()) + "）",
+                      reply_op, reply_payload);
+        return;
+    }
+    std::vector<std::uint32_t> box_species;
+    box_species.reserve(species_input.size());
+    for (const std::int32_t label : species_input) {
+        if (label < 0) {
+            answer_status(OP_PREPARE_BOX_CACHE, SERVER_STATUS_BAD_REQUEST,
+                          "PREPARE_BOX_CACHE 的 box_species 不得含负值", reply_op, reply_payload);
+            return;
+        }
+        box_species.push_back(static_cast<std::uint32_t>(label));
+    }
+    if (nodes_field.items.size() != nspecies || values_field.items.size() != nspecies) {
+        answer_status(OP_PREPARE_BOX_CACHE, SERVER_STATUS_BAD_REQUEST,
+                      "PREPARE_BOX_CACHE 的 mask_nodes / mask_values 项数须等于物种数",
+                      reply_op, reply_payload);
+        return;
+    }
+    std::vector<std::vector<double>> mask_nodes_storage;
+    std::vector<std::vector<double>> mask_values_storage;
+    mask_nodes_storage.reserve(nspecies);
+    mask_values_storage.reserve(nspecies);
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        mask_nodes_storage.push_back(values_of<double>(nodes_field.items[kappa], DTYPE_FLOAT64,
+                                                       "PREPARE_BOX_CACHE mask_nodes"));
+        mask_values_storage.push_back(values_of<double>(values_field.items[kappa], DTYPE_FLOAT64,
+                                                        "PREPARE_BOX_CACHE mask_values"));
+    }
+    std::vector<std::span<const double>> mask_nodes;
+    std::vector<std::span<const double>> mask_values;
+    mask_nodes.reserve(nspecies);
+    mask_values.reserve(nspecies);
+    for (std::size_t kappa = 0; kappa < nspecies; ++kappa) {
+        mask_nodes.emplace_back(mask_nodes_storage[kappa]);
+        mask_values.emplace_back(mask_values_storage[kappa]);
+    }
+    std::vector<std::size_t> spherical_offsets;
+    spherical_offsets.reserve(spherical_input.size());
+    for (const std::int64_t value : spherical_input) {
+        if (value < 0) {
+            answer_status(OP_PREPARE_BOX_CACHE, SERVER_STATUS_BAD_REQUEST,
+                          "PREPARE_BOX_CACHE 的 spherical_offsets 不得含负值（前缀和）", reply_op,
+                          reply_payload);
+            return;
+        }
+        spherical_offsets.push_back(static_cast<std::size_t>(value));
+    }
+    std::pair<std::uint64_t, std::uint64_t> counts{0U, 0U};
+    try {
+        counts = context.prepare_box_cache(cutoff_by_species, box_species, spherical_offsets,
+                                           mask_nodes, mask_values, species_key, box_key,
+                                           mask_parameter, beta_support_radii, box_points,
+                                           box_refine, box_anchor_centers);
+    } catch (const std::invalid_argument& error) {
+        answer_status(OP_PREPARE_BOX_CACHE, SERVER_STATUS_BAD_REQUEST, error.what(), reply_op,
+                      reply_payload);
+        return;
+    }
+    std::array<FieldValue, 2> reply_fields{};
+    reply_fields[0].kind = FieldKind::U64;
+    reply_fields[0].integer = static_cast<std::int64_t>(counts.first);
+    reply_fields[1].kind = FieldKind::U64;
+    reply_fields[1].integer = static_cast<std::int64_t>(counts.second);
+    reply_op = adm::reply_op(OP_PREPARE_BOX_CACHE);
+    reply_payload = encode_reply(OP_PREPARE_BOX_CACHE, 0, reply_fields, "");
+}
+
+// ---- wave-22/B2b（ADR-0064 D6.5 / 设计问 5.1）：长程局域势 G 表 vloc_lr_g 驻留侧构建 ------
+// payload 只带 `key`（u64 指纹）；大表在驻留侧就地构建（无 host 下行）。回复 = 累计构建计数。
+void dispatch_prepare_vloc_lr(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                              std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    if (!context.setup_done() || !context.potential_ready() || !context.forces_ready() ||
+        !context.box_cache_ready()) {
+        answer_status(OP_PREPARE_VLOC_LR, SERVER_STATUS_CONFLICT,
+                      "PREPARE_VLOC_LR 须在 SETUP + PREPARE_POTENTIAL + PREPARE_FORCES + "
+                      "PREPARE_BOX_CACHE 之后",
+                      reply_op, reply_payload);
+        return;
+    }
+    const std::uint64_t key =
+        unsigned_of(typed_field(fields, 0, FieldKind::U64, "PREPARE_VLOC_LR"),
+                    "PREPARE_VLOC_LR key");
+    std::uint64_t count = 0U;
+    try {
+        count = context.prepare_vloc_lr(key);
+    } catch (const std::invalid_argument& error) {
+        answer_status(OP_PREPARE_VLOC_LR, SERVER_STATUS_BAD_REQUEST, error.what(), reply_op,
+                      reply_payload);
+        return;
+    }
+    std::array<FieldValue, 1> reply_fields{};
+    reply_fields[0].kind = FieldKind::U64;
+    reply_fields[0].integer = static_cast<std::int64_t>(count);
+    reply_op = adm::reply_op(OP_PREPARE_VLOC_LR);
+    reply_payload = encode_reply(OP_PREPARE_VLOC_LR, 0, reply_fields, "");
+}
+
+// ---- wave-22/B3（ADR-0064 D6.3/D6.5）：盒局域 FFT / NUFFT 核驻留句柄备料 --------------------
+// 纯驻留侧构建（payload 只带 key/kernel_width；无 host 大数组下行）；plan/窗表是不透明 C++
+// 对象不进 Field 数据面，回复只带标量元数据（计数/字节/padded shapes）。
+void dispatch_prepare_box_fft(CpuCalculationContext& context, std::span<const FieldValue> fields,
+                              std::uint32_t& reply_op, std::vector<std::uint8_t>& reply_payload) {
+    if (!context.setup_done() || !context.boxes_ready()) {
+        answer_status(OP_PREPARE_BOX_FFT, SERVER_STATUS_CONFLICT,
+                      "PREPARE_BOX_FFT 须在 SETUP + PREPARE_BOXES 之后", reply_op, reply_payload);
+        return;
+    }
+    const std::uint64_t key =
+        unsigned_of(typed_field(fields, 0, FieldKind::U64, "PREPARE_BOX_FFT"), "PREPARE_BOX_FFT key");
+    std::pair<std::uint64_t, std::uint64_t> result{0U, 0U};
+    try {
+        result = context.prepare_box_fft(key);
+    } catch (const std::invalid_argument& error) {
+        answer_status(OP_PREPARE_BOX_FFT, SERVER_STATUS_BAD_REQUEST, error.what(), reply_op,
+                      reply_payload);
+        return;
+    }
+    std::array<FieldValue, 2> reply_fields{};
+    reply_fields[0].kind = FieldKind::U64;
+    reply_fields[0].integer = static_cast<std::int64_t>(result.first);
+    reply_fields[1].kind = FieldKind::U64;
+    reply_fields[1].integer = static_cast<std::int64_t>(result.second);
+    reply_op = adm::reply_op(OP_PREPARE_BOX_FFT);
+    reply_payload = encode_reply(OP_PREPARE_BOX_FFT, 0, reply_fields, "");
+}
+
+void dispatch_prepare_box_spectral(CpuCalculationContext& context,
+                                   std::span<const FieldValue> fields, std::uint32_t& reply_op,
+                                   std::vector<std::uint8_t>& reply_payload) {
+    if (!context.setup_done() || !context.boxes_ready()) {
+        answer_status(OP_PREPARE_BOX_SPECTRAL, SERVER_STATUS_CONFLICT,
+                      "PREPARE_BOX_SPECTRAL 须在 SETUP + PREPARE_BOXES 之后", reply_op,
+                      reply_payload);
+        return;
+    }
+    const std::uint64_t kernel_width = unsigned_of(
+        typed_field(fields, 0, FieldKind::U32, "PREPARE_BOX_SPECTRAL"),
+        "PREPARE_BOX_SPECTRAL kernel_width");
+    const std::uint64_t key = unsigned_of(
+        typed_field(fields, 1, FieldKind::U64, "PREPARE_BOX_SPECTRAL"),
+        "PREPARE_BOX_SPECTRAL key");
+    std::pair<std::uint64_t, std::uint64_t> result{0U, 0U};
+    try {
+        result = context.prepare_box_spectral(static_cast<std::size_t>(kernel_width), key);
+    } catch (const std::invalid_argument& error) {
+        answer_status(OP_PREPARE_BOX_SPECTRAL, SERVER_STATUS_BAD_REQUEST, error.what(), reply_op,
+                      reply_payload);
+        return;
+    }
+    const std::size_t box_count = context.boxes_count();
+    const std::span<const std::size_t> shapes = context.box_spectral_padded_shapes();
+    std::vector<std::int64_t> padded_shapes(shapes.size(), 0);
+    for (std::size_t index = 0; index < shapes.size(); ++index) {
+        padded_shapes[index] = static_cast<std::int64_t>(shapes[index]);
+    }
+    std::array<FieldValue, 4> reply_fields{};
+    reply_fields[0].kind = FieldKind::U64;
+    reply_fields[0].integer = static_cast<std::int64_t>(result.first);
+    reply_fields[1].kind = FieldKind::U64;
+    reply_fields[1].integer = static_cast<std::int64_t>(result.second);
+    reply_fields[2].kind = FieldKind::U64;
+    reply_fields[2].integer = static_cast<std::int64_t>(context.box_spectral_plan_bytes());
+    reply_fields[3] = array_field(block_of<std::int64_t>(
+        DTYPE_INT64, {static_cast<std::uint64_t>(box_count), 3U}, padded_shapes.data(),
+        padded_shapes.size()));
+    reply_op = adm::reply_op(OP_PREPARE_BOX_SPECTRAL);
+    reply_payload = encode_reply(OP_PREPARE_BOX_SPECTRAL, 0, reply_fields, "");
+}
+
 } // namespace
 
 void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
@@ -614,6 +1095,46 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
         require_field_count(fields, 1, "PREPARE_KB_PWPROJ");
         dispatch_prepare_kb_pwproj(context, fields, reply_op, reply_payload);
         return;
+    case OP_PREPARE_MASK_RADIAL:
+        require_field_count(fields, 2, "PREPARE_MASK_RADIAL");
+        dispatch_prepare_mask_radial(context, fields, reply_op, reply_payload);
+        return;
+    case OP_PREPARE_BOXES:
+        // wave-22/B5-del：payload = 2 字段（box_count + 盒自有格点 box_grid_offsets）。
+        require_field_count(fields, 2, "PREPARE_BOXES");
+        dispatch_prepare_boxes(context, fields, reply_op, reply_payload);
+        return;
+    case OP_PREPARE_BOX_SPHERICAL:
+        require_field_count(fields, 2, "PREPARE_BOX_SPHERICAL");
+        dispatch_prepare_box_spherical(context, fields, reply_op, reply_payload);
+        return;
+    case OP_PREPARE_BOX_CACHE:
+        // wave-22/B2a：payload = 7 字段（box_species + rc + spherical_offsets + mask ragged×2 +
+        // species_key + box_key）。
+        // wave-38/RS-C1：+ eta f64；wave-38/RS-C1a：+ beta_support_radii f64 array。
+        require_field_count(fields, 12, "PREPARE_BOX_CACHE");
+        dispatch_prepare_box_cache(context, fields, reply_op, reply_payload);
+        return;
+    case OP_PREPARE_VLOC_LR:
+        // wave-22/B2b：payload = 1 字段（key u64）；回复 = 累计构建计数 u64。
+        require_field_count(fields, 1, "PREPARE_VLOC_LR");
+        dispatch_prepare_vloc_lr(context, fields, reply_op, reply_payload);
+        return;
+    case OP_PREPARE_BOX_FFT:
+        // wave-22/B3：payload = 1 字段（key u64）；回复 = (plan_build_count, plan_bytes)。
+        require_field_count(fields, 1, "PREPARE_BOX_FFT");
+        dispatch_prepare_box_fft(context, fields, reply_op, reply_payload);
+        return;
+    case OP_PREPARE_BOX_SPECTRAL:
+        // wave-22/B3：payload = 2 字段（kernel_width u32, key u64）；回复 = 计数/字节 + padded shapes。
+        require_field_count(fields, 2, "PREPARE_BOX_SPECTRAL");
+        dispatch_prepare_box_spectral(context, fields, reply_op, reply_payload);
+        return;
+    case OP_PREPARE_BOX_RANK:
+        // wave-22/B6a-1a：payload = 6 字段（nrank/nbox/两 key + ranges/route int64 数组）。
+        require_field_count(fields, 6, "PREPARE_BOX_RANK");
+        dispatch_prepare_box_rank(context, fields, reply_op, reply_payload);
+        return;
     case OP_CLEAN:
         require_field_count(fields, 0, "CLEAN");
         context.clean();
@@ -648,12 +1169,37 @@ void dispatch_request(CpuCalculationContext& context, std::uint32_t request_op,
     case OP_STRESS_FLUX_SPIN:
     // 25e-1a：KB 序 P 驻留就地算（逐 k 热点原语）。
     case OP_KB_FROM_PWPROJ:
+    // wave-21/W5：小盒策略 act 的 server 侧核（四个 op 同归 `dispatch_hot` 内层 switch 分流
+    // 到 `server/box_kernels.*`）。
+    case OP_BOX_VLOC_SR:
+    case OP_BOX_VLOC_LR:
+    case OP_BOX_KB_UNIFORM:
+    case OP_BOX_KB_SPHERICAL:
+    // wave-22/B2b：psinkr 惰性 ensure（驻留侧 iFFT；服务端直读 wfc 写 psinkr 槽）。
+    case OP_PSINKR:
+    // wave-39/W2-B：盒 Hψ / 盒 eigensolve 同归 `dispatch_hot` 内层 switch 转发。
+    case OP_BOX_HPSI:
+    case OP_BOX_EIGENSOLVE:
+    case OP_BOX_DOMAIN_STATS:
+    case OP_BOX_ENERGY:
+    case OP_BOX_FORCES:
+    case OP_BOX_STRESS:
+    case OP_QUADRATIC_CONTRACT:
+    case OP_FIELD_FORM_FACTOR:
+    case OP_POINT_STENCIL_STORE:
+    case OP_POINT_STENCIL_GATHER:
+    case OP_POINT_STENCIL_SCATTER:
+    case OP_RADIAL_BASIS_TABLE:
     case OP_FETCH_METADATA:
         dispatch_primitive_request(context, request_op, fields, reply_op, reply_payload);
         return;
     // ---- 数据平面（M2d）：FETCH_FIELD / PUSH_FIELD 归 server/field_io.* -------------------
+    // wave-18/B1：slab ↔ 小盒交换由 field_io 承载（纯通信 + 计划校验，零数值；语义归 0x02xx
+    // 服务端原语段，见 ops.h 段注释裁定）。
     case OP_FETCH_FIELD:
     case OP_PUSH_FIELD:
+    case OP_EXCHANGE_SLAB_TO_BOX:
+    case OP_EXCHANGE_BOX_TO_SLAB:
         dispatch_field_request(context, request_op, fields, reply_op, reply_payload);
         return;
     default:

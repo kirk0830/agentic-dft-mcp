@@ -326,6 +326,18 @@ std::vector<Int> full_stick_columns(std::size_t nstick, std::size_t ngrid_y) {
     return columns;
 }
 
+//: ADR-0079 D3：C++ 校验函数收 caller-owned owner 计数工作区（测试侧临时分配）。
+bool partition_valid(const adm::FftGridRankPartition& part) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_partition_valid(part, ns_counted);
+}
+
+bool kernel_valid(const adm::FftGridRankPartition& part, const adm::PlanewaveParallelMapping& map,
+                  std::size_t ngrid_x, std::size_t ngrid_y, std::size_t ngrid_z) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_kernel_valid(part, map, ngrid_x, ngrid_y, ngrid_z, ns_counted);
+}
+
 // --- 两布局划分 + caller-owned 工作区（a4 setup 形状） --------------------------------
 struct LayoutPartitions {
     adm::FftGridRankPartition wave;
@@ -344,7 +356,7 @@ bool build_layout_partitions(const DualCase& dual, std::size_t nrank, std::size_
     const std::vector<std::size_t> full_lengths(nstick, dual.ngrid[2]);
     parts.density = adm::build_fft_partition_inherit(full_lengths, parts.parent_table, parts.wave,
                                                      dual.ngrid[2], nrank, irank);
-    return adm::is_fft_partition_valid(parts.wave) && adm::is_fft_partition_valid(parts.density);
+    return partition_valid(parts.wave) && partition_valid(parts.density);
 }
 
 struct DualWorkspace {
@@ -354,7 +366,12 @@ struct DualWorkspace {
           stick_density(parts.density.ns_local * dual.ngrid[2]),
           send_buf(adm::fft_transpose_scratch_count(parts.density, dual.ngrid[2])),
           recv_buf(adm::fft_transpose_scratch_count(parts.density, dual.ngrid[2])),
-          plans_wave(adm::FFT_PLAN_COUNT), plans_density(adm::FFT_PLAN_COUNT) {
+          // ADR-0079 D3：校验工作区 caller-owned、setup 定尺复用（wave/density 两划分槽各一组）。
+          validate_taken(plane_size(dual), 0), validate_locals_wave(parts.wave.ns_local, 0U),
+          validate_counts_wave(parts.wave.nrank, 0U),
+          validate_locals_density(parts.density.ns_local, 0U),
+          validate_counts_density(parts.density.nrank, 0U), plans_wave(adm::FFT_PLAN_COUNT),
+          plans_density(adm::FFT_PLAN_COUNT) {
         adm::make_fft_plans(dual.ngrid[0], dual.ngrid[1], dual.ngrid[2], parts.wave.nplane_local,
                             parts.wave.ns_local, slab_work, stick_wave, plans_wave);
         adm::make_fft_plans(dual.ngrid[0], dual.ngrid[1], dual.ngrid[2], parts.density.nplane_local,
@@ -374,6 +391,11 @@ struct DualWorkspace {
     adm::Buffer<Complex> stick_density;
     adm::Buffer<Complex> send_buf;
     adm::Buffer<Complex> recv_buf;
+    std::vector<char> validate_taken;
+    std::vector<std::size_t> validate_locals_wave;
+    std::vector<std::size_t> validate_counts_wave;
+    std::vector<std::size_t> validate_locals_density;
+    std::vector<std::size_t> validate_counts_density;
     adm::Buffer<fftw_plan> plans_wave;
     adm::Buffer<fftw_plan> plans_density;
 };
@@ -508,7 +530,8 @@ void forward_wave(const adm::CommunicationDomain& cd, const adm::FftGridRankPart
                   DualWorkspace& work) {
     adm::fft_grid_to_g(cd, part, map, dual.ngrid[0], dual.ngrid[1], dual.ngrid[2], dual.columns,
                        field_grid, field_g, work.slab_work, work.stick_wave, work.send_buf,
-                       work.recv_buf, work.plans_wave);
+                       work.recv_buf, work.plans_wave, work.validate_taken,
+                       work.validate_locals_wave, work.validate_counts_wave);
 }
 
 void inverse_wave(const adm::CommunicationDomain& cd, const adm::FftGridRankPartition& part,
@@ -517,7 +540,8 @@ void inverse_wave(const adm::CommunicationDomain& cd, const adm::FftGridRankPart
                   DualWorkspace& work) {
     adm::fft_g_to_grid(cd, part, map, dual.ngrid[0], dual.ngrid[1], dual.ngrid[2], dual.columns,
                        field_g, field_grid, work.slab_work, work.stick_wave, work.send_buf,
-                       work.recv_buf, work.plans_wave);
+                       work.recv_buf, work.plans_wave, work.validate_taken,
+                       work.validate_locals_wave, work.validate_counts_wave);
 }
 
 void forward_density(const adm::CommunicationDomain& cd, const adm::FftGridRankPartition& part,
@@ -526,7 +550,8 @@ void forward_density(const adm::CommunicationDomain& cd, const adm::FftGridRankP
                      std::span<Complex> field_g, DualWorkspace& work) {
     adm::fft_grid_to_g(cd, part, map, dual.ngrid[0], dual.ngrid[1], dual.ngrid[2], full_columns,
                        field_grid, field_g, work.slab_work, work.stick_density, work.send_buf,
-                       work.recv_buf, work.plans_density);
+                       work.recv_buf, work.plans_density, work.validate_taken,
+                       work.validate_locals_density, work.validate_counts_density);
 }
 
 void inverse_density(const adm::CommunicationDomain& cd, const adm::FftGridRankPartition& part,
@@ -535,7 +560,8 @@ void inverse_density(const adm::CommunicationDomain& cd, const adm::FftGridRankP
                      std::span<Complex> field_grid, DualWorkspace& work) {
     adm::fft_g_to_grid(cd, part, map, dual.ngrid[0], dual.ngrid[1], dual.ngrid[2], full_columns,
                        field_g, field_grid, work.slab_work, work.stick_density, work.send_buf,
-                       work.recv_buf, work.plans_density);
+                       work.recv_buf, work.plans_density, work.validate_taken,
+                       work.validate_locals_density, work.validate_counts_density);
 }
 
 std::vector<Complex> local_slab_of(const DualCase& dual, const adm::FftGridRankPartition& part) {
@@ -711,8 +737,7 @@ TEST(FftDualLayoutTest, RoundTripClosesInBothLayouts) {
 
     // 波函数并集布局：随机系数 → slab → 回系数。
     const adm::PlanewaveParallelMapping wave_map = make_union_mapping(dual, parts.wave);
-    ASSERT_TRUE(adm::is_fft_kernel_valid(parts.wave, wave_map, dual.ngrid[0], dual.ngrid[1],
-                                         dual.ngrid[2]));
+    ASSERT_TRUE(kernel_valid(parts.wave, wave_map, dual.ngrid[0], dual.ngrid[1], dual.ngrid[2]));
     adm::Buffer<Complex> coefficients(wave_map.ngmax);
     fill_random(std::span<Complex>(coefficients.data(), coefficients.size()), 11U);
     std::vector<Complex> slab = local_slab_of(dual, parts.wave);
@@ -747,8 +772,8 @@ TEST(FftDualLayoutTest, RoundTripClosesInBothLayouts) {
     // 密度 fullmesh 布局：随机系数（全网格）→ slab → 回系数。
     adm::PlanewaveParallelMapping density_map;
     ASSERT_TRUE(make_density_mapping(dual, parts.density, density_map));
-    ASSERT_TRUE(adm::is_fft_kernel_valid(parts.density, density_map, dual.ngrid[0], dual.ngrid[1],
-                                         dual.ngrid[2]));
+    ASSERT_TRUE(
+        kernel_valid(parts.density, density_map, dual.ngrid[0], dual.ngrid[1], dual.ngrid[2]));
     EXPECT_EQ(density_map.ngmax, parts.density.ng_local);
     adm::Buffer<Complex> density_coefficients(density_map.ngmax);
     fill_random(std::span<Complex>(density_coefficients.data(), density_coefficients.size()), 37U);
@@ -791,8 +816,7 @@ TEST(FftDualLayoutTest, WaveAnalyticFourierOracleMatches) {
     ASSERT_TRUE(build_layout_partitions(dual, nrank, irank, parts));
     DualWorkspace work(dual, parts);
     const adm::PlanewaveParallelMapping map = make_union_mapping(dual, parts.wave);
-    ASSERT_TRUE(
-        adm::is_fft_kernel_valid(parts.wave, map, dual.ngrid[0], dual.ngrid[1], dual.ngrid[2]));
+    ASSERT_TRUE(kernel_valid(parts.wave, map, dual.ngrid[0], dual.ngrid[1], dual.ngrid[2]));
 
     adm::Buffer<Complex> coefficients(map.ngmax);
     for (std::size_t ig = 0; ig < map.ngmax; ++ig) {
@@ -882,8 +906,7 @@ TEST(FftDualLayoutTest, DensityAnalyticFourierOracleMatches) {
         full_stick_columns(dual.ngrid[0] * dual.ngrid[1], dual.ngrid[1]);
     adm::PlanewaveParallelMapping map;
     ASSERT_TRUE(make_density_mapping(dual, parts.density, map));
-    ASSERT_TRUE(
-        adm::is_fft_kernel_valid(parts.density, map, dual.ngrid[0], dual.ngrid[1], dual.ngrid[2]));
+    ASSERT_TRUE(kernel_valid(parts.density, map, dual.ngrid[0], dual.ngrid[1], dual.ngrid[2]));
     ASSERT_EQ(map.ngmax, parts.density.ng_local);
 
     adm::Buffer<Complex> coefficients(map.ngmax);
@@ -968,8 +991,7 @@ TEST(FftDualLayoutTest, ReusesSingleKGoldenNumericValues) {
 
     const GoldenRank& expected = golden.ranks[static_cast<std::size_t>(cd.rank())];
     const adm::PlanewaveParallelMapping map = golden_mapping(expected);
-    ASSERT_TRUE(
-        adm::is_fft_kernel_valid(parts.wave, map, dual.ngrid[0], dual.ngrid[1], dual.ngrid[2]));
+    ASSERT_TRUE(kernel_valid(parts.wave, map, dual.ngrid[0], dual.ngrid[1], dual.ngrid[2]));
     DualWorkspace work(dual, parts);
     ASSERT_EQ(expected.slab_in.size(), parts.wave.nplane_local * plane_size(dual));
     ASSERT_EQ(expected.g_out.size(), parts.wave.ng_local);
@@ -1024,8 +1046,7 @@ TEST(FftDualLayoutTest, CrossLayoutAgreesOnSameSlab) {
     ASSERT_TRUE(make_single_k_mapping(*record, parts.wave, 0U, wave_map));
     adm::PlanewaveParallelMapping density_map;
     ASSERT_TRUE(make_density_mapping(dual, parts.density, density_map));
-    ASSERT_TRUE(adm::is_fft_kernel_valid(parts.wave, wave_map, dual.ngrid[0], dual.ngrid[1],
-                                         dual.ngrid[2]));
+    ASSERT_TRUE(kernel_valid(parts.wave, wave_map, dual.ngrid[0], dual.ngrid[1], dual.ngrid[2]));
     EXPECT_LE(wave_map.ngmax, parts.wave.ng_local);
 
     std::vector<Complex> slab = local_slab_of(dual, parts.wave);
@@ -1086,7 +1107,7 @@ TEST(FftDualLayoutTest, DensityBalancedEqualsInherit) {
     const std::vector<std::size_t> full_lengths(nstick, dual.ngrid[2]);
     const adm::FftGridRankPartition density_balanced =
         adm::build_fft_partition_balanced(full_lengths, dual.ngrid[2], nrank, irank);
-    ASSERT_TRUE(adm::is_fft_partition_valid(density_balanced));
+    ASSERT_TRUE(partition_valid(density_balanced));
     ASSERT_EQ(density_balanced.nplane_local, parts.density.nplane_local);
     const std::vector<Int> full_columns = full_stick_columns(nstick, dual.ngrid[1]);
 
@@ -1112,11 +1133,15 @@ TEST(FftDualLayoutTest, DensityBalancedEqualsInherit) {
     poison(stick_balanced);
     poison(work.send_buf);
     poison(work.recv_buf);
+    // 独立 balanced 划分 ⇒ 校验工作区按它的 ns_local/nrank 定尺（测试侧本地持有）。
+    std::vector<std::size_t> balanced_locals(density_balanced.ns_local, 0U);
+    std::vector<std::size_t> balanced_counts(density_balanced.nrank, 0U);
     adm::fft_grid_to_g(cd, density_balanced, map_balanced, dual.ngrid[0], dual.ngrid[1],
                        dual.ngrid[2], full_columns,
                        std::span<const Complex>(slab.data(), slab.size()),
                        std::span<Complex>(g_balanced.data(), g_balanced.size()), work.slab_work,
-                       stick_balanced, work.send_buf, work.recv_buf, plans_balanced);
+                       stick_balanced, work.send_buf, work.recv_buf, plans_balanced,
+                       work.validate_taken, balanced_locals, balanced_counts);
     forward_density(cd, parts.density, dual, map_inherit, full_columns,
                     std::span<const Complex>(slab.data(), slab.size()),
                     std::span<Complex>(g_inherit.data(), g_inherit.size()), work);
@@ -1167,11 +1192,12 @@ TEST(FftDualLayoutTest, DensityBalancedEqualsInherit) {
     poison(stick_balanced);
     poison(work.send_buf);
     poison(work.recv_buf);
-    adm::fft_g_to_grid(
-        cd, density_balanced, map_balanced, dual.ngrid[0], dual.ngrid[1], dual.ngrid[2],
-        full_columns, std::span<const Complex>(g_balanced.data(), g_balanced.size()),
-        std::span<Complex>(slab_balanced.data(), slab_balanced.size()), work.slab_work,
-        stick_balanced, work.send_buf, work.recv_buf, plans_balanced);
+    adm::fft_g_to_grid(cd, density_balanced, map_balanced, dual.ngrid[0], dual.ngrid[1],
+                       dual.ngrid[2], full_columns,
+                       std::span<const Complex>(g_balanced.data(), g_balanced.size()),
+                       std::span<Complex>(slab_balanced.data(), slab_balanced.size()),
+                       work.slab_work, stick_balanced, work.send_buf, work.recv_buf, plans_balanced,
+                       work.validate_taken, balanced_locals, balanced_counts);
     inverse_density(cd, parts.density, dual, map_inherit, full_columns,
                     std::span<const Complex>(g_inherit.data(), g_inherit.size()),
                     std::span<Complex>(slab_inherit.data(), slab_inherit.size()), work);
@@ -1203,8 +1229,8 @@ TEST(FftDualLayoutTest, ZeroStickAndEmptyRowRanksKeepNonzeroField) {
     ASSERT_EQ(small_parts.wave.ns_total, 1U);
     adm::PlanewaveParallelMapping small_map;
     ASSERT_TRUE(make_single_k_mapping(*small_case, small_parts.wave, 0U, small_map));
-    ASSERT_TRUE(adm::is_fft_kernel_valid(small_parts.wave, small_map, small_dual.ngrid[0],
-                                         small_dual.ngrid[1], small_dual.ngrid[2]));
+    ASSERT_TRUE(kernel_valid(small_parts.wave, small_map, small_dual.ngrid[0], small_dual.ngrid[1],
+                             small_dual.ngrid[2]));
     DualWorkspace small_work(small_dual, small_parts);
 
     adm::Buffer<Complex> small_coefficients(small_map.ngmax);
@@ -1258,8 +1284,8 @@ TEST(FftDualLayoutTest, ZeroStickAndEmptyRowRanksKeepNonzeroField) {
         adm::PlanewaveParallelMapping map;
         ASSERT_TRUE(make_single_k_mapping(*many_k, multi_k_parts.wave, ik, map)) << "k=" << ik;
         EXPECT_TRUE(adm::is_mapping_valid(map)) << "k=" << ik;
-        EXPECT_TRUE(adm::is_fft_kernel_valid(multi_k_parts.wave, map, multi_k_dual.ngrid[0],
-                                             multi_k_dual.ngrid[1], multi_k_dual.ngrid[2]))
+        EXPECT_TRUE(kernel_valid(multi_k_parts.wave, map, multi_k_dual.ngrid[0],
+                                 multi_k_dual.ngrid[1], multi_k_dual.ngrid[2]))
             << "k=" << ik;
         // 每个 k 都要所有 rank 一起进（集合语义）；零行 rank 本 map 为空、系数零长。
         adm::Buffer<Complex> coefficients(map.ngmax);
@@ -1328,8 +1354,8 @@ TEST(FftDualLayoutTest, ZeroStickAndEmptyRowRanksKeepNonzeroField) {
     empty_map.ngmax = 0;
     empty_map.ng_per_k.assign(1U, 0U);
     EXPECT_TRUE(adm::is_mapping_valid(empty_map));
-    EXPECT_TRUE(adm::is_fft_kernel_valid(multi_k_parts.wave, empty_map, multi_k_dual.ngrid[0],
-                                         multi_k_dual.ngrid[1], multi_k_dual.ngrid[2]));
+    EXPECT_TRUE(kernel_valid(multi_k_parts.wave, empty_map, multi_k_dual.ngrid[0],
+                             multi_k_dual.ngrid[1], multi_k_dual.ngrid[2]));
     std::vector<Complex> empty_slab = local_slab_of(multi_k_dual, multi_k_parts.wave);
     poison(multi_k_work.slab_work);
     poison(multi_k_work.stick_wave);
@@ -1356,15 +1382,14 @@ TEST(FftDualLayoutTest, RejectsPlansFromOtherLayout) {
     // 零棒划分：ns_total==0 ⇒ z plan 必须为 null（与本 rank 持 1 根棒的 wave plans 相反）。
     const adm::FftGridRankPartition empty_part =
         adm::build_fft_partition_balanced({}, dual.ngrid[2], 1U, 0U);
-    ASSERT_TRUE(adm::is_fft_partition_valid(empty_part));
+    ASSERT_TRUE(partition_valid(empty_part));
     ASSERT_EQ(empty_part.ns_local, 0U);
     ASSERT_EQ(empty_part.nplane_local, dual.ngrid[2]);
     adm::PlanewaveParallelMapping empty_map;
     empty_map.nk = 1;
     empty_map.ngmax = 0;
     empty_map.ng_per_k.assign(1U, 0U);
-    ASSERT_TRUE(adm::is_fft_kernel_valid(empty_part, empty_map, dual.ngrid[0], dual.ngrid[1],
-                                         dual.ngrid[2]));
+    ASSERT_TRUE(kernel_valid(empty_part, empty_map, dual.ngrid[0], dual.ngrid[1], dual.ngrid[2]));
 
     adm::Buffer<Complex> slab_work(empty_part.nplane_local * npt_plane);
     adm::Buffer<Complex> stick_empty(0U);
@@ -1377,10 +1402,14 @@ TEST(FftDualLayoutTest, RejectsPlansFromOtherLayout) {
     const std::vector<Int> empty_columns;
     adm::Buffer<Complex> field_g(0U);
     adm::Buffer<Complex> field_grid(empty_part.nplane_local * npt_plane);
+    std::vector<std::size_t> empty_locals(empty_part.ns_local, 0U);
+    std::vector<char> empty_taken(npt_plane, 0);
+    std::vector<std::size_t> empty_counts(empty_part.nrank, 0U);
     adm::fft_g_to_grid(cd, empty_part, empty_map, dual.ngrid[0], dual.ngrid[1], dual.ngrid[2],
                        empty_columns, std::span<const Complex>(field_g.data(), field_g.size()),
                        std::span<Complex>(field_grid.data(), field_grid.size()), slab_work,
-                       stick_empty, stick_empty, stick_empty, plans_empty);
+                       stick_empty, stick_empty, stick_empty, plans_empty, empty_taken,
+                       empty_locals, empty_counts);
     // 反例：拿持棒的 wave plans 喂零棒划分 ⇒ 断言拒（plan/ns_local 绑定）。
     DualWorkspace wave_work(dual, parts);
     ASSERT_NE(wave_work.plans_wave.data()[1], nullptr) << "wave plans 的 z 槽必须非空";
@@ -1390,7 +1419,8 @@ TEST(FftDualLayoutTest, RejectsPlansFromOtherLayout) {
                                dual.ngrid[2], empty_columns,
                                std::span<const Complex>(field_g.data(), field_g.size()),
                                std::span<Complex>(field_grid.data(), field_grid.size()), slab_work,
-                               stick_empty, stick_empty, stick_empty, wave_work.plans_wave);
+                               stick_empty, stick_empty, stick_empty, wave_work.plans_wave,
+                               empty_taken, empty_locals, empty_counts);
         },
         "");
     adm::destroy_fft_plans(plans_empty);

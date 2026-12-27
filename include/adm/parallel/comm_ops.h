@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <type_traits>
 #include <vector>
 
@@ -63,12 +64,26 @@ inline int checked_count(std::size_t count) noexcept {
     return static_cast<int>(count);
 }
 
-inline std::vector<int> to_int(const std::size_t* values, int count) {
-    std::vector<int> converted(static_cast<std::size_t>(count), 0);
-    for (int idx = 0; idx < count; ++idx) {
-        converted[static_cast<std::size_t>(idx)] = checked_count(values[idx]);
+// size_t 计数/位移表 → caller-owned int 缓冲的**就地转换**（ADR-0079 P3，全仓唯一转换实现）：
+// 零分配，逐元素经 checked_count 做 ≤INT_MAX 检查（Release assert）。gatherv/scatterv 的计数/
+// 位移是 MPI int 语义，调用方持常驻 int 缓冲并在调用前就地转换（禁 per-caller 第二套转换；
+// 返回 vector 的旧 to_int 已按机制 G 删除）。
+inline void to_int_in_place(std::span<std::int32_t> dst, std::span<const std::size_t> src) {
+    assert(dst.size() >= src.size());
+    for (std::size_t index = 0; index < src.size(); ++index) {
+        dst[index] = static_cast<std::int32_t>(checked_count(src[index]));
     }
-    return converted;
+}
+
+// size_t 表 → int 镜像（ADR-0079 D1/D2）：≤INT_MAX 的溢出检查（Release assert）在 setup 一次
+// 承担，热路径直接消费镜像表（alltoallv 的计数/位移是 int）。全仓唯一转换实现：T005 int 镜像与
+// BoxCommunicationPlan int 表共用（禁 per-caller 第二套转换）。
+inline std::vector<std::int32_t> to_int_mirror(const std::vector<std::size_t>& values) {
+    std::vector<std::int32_t> mirror(values.size(), 0);
+    for (std::size_t index = 0; index < values.size(); ++index) {
+        mirror[index] = static_cast<std::int32_t>(checked_count(values[index]));
+    }
+    return mirror;
 }
 
 template <typename T>
@@ -147,10 +162,15 @@ void allgather(const CommunicationDomain& cd, const T* send, std::size_t count, 
 }
 
 // 变长收集到 root：recv_count/recv_start 为 nrank 长的计数与前缀和（如 z-slab 层数）。
+// 计数/位移是 **int**（MPI 计数语义；ADR-0079 D2/P3）：≤INT_MAX 的溢出检查由调用方在构造表时
+// 经 detail::to_int_in_place（或 setup 期 T005/plan int 镜像）承担，故本原语热路径零分配
+// （不再逐调用做 size_t→int 转换 vector）。
 template <typename T>
 void gatherv(const CommunicationDomain& cd, const T* send, std::size_t count, T* recv,
-             const std::size_t* recv_count, const std::size_t* recv_start, int root = 0) {
+             const std::int32_t* recv_count, const std::int32_t* recv_start, int root = 0) {
 #ifdef ADM_HAS_MPI
+    static_assert(std::is_same_v<std::int32_t, int>,
+                  "MPI_Gatherv 的计数/位移形参是 const int*；本机 int32_t 须即 int");
     const int nrank = cd.size();
     if (nrank == 1) {
         if (cd.rank() == root) {
@@ -158,10 +178,8 @@ void gatherv(const CommunicationDomain& cd, const T* send, std::size_t count, T*
         }
         return;
     }
-    const auto counts = detail::to_int(recv_count, nrank);
-    const auto starts = detail::to_int(recv_start, nrank);
-    MPI_Gatherv(send, detail::checked_count(count), mpi_type<T>(), recv, counts.data(),
-                starts.data(), mpi_type<T>(), root, cd.handle());
+    MPI_Gatherv(send, detail::checked_count(count), mpi_type<T>(), recv, recv_count, recv_start,
+                mpi_type<T>(), root, cd.handle());
 #else
     (void)cd;
     (void)root;
@@ -172,10 +190,13 @@ void gatherv(const CommunicationDomain& cd, const T* send, std::size_t count, T*
 
 // 变长散播：gatherv 的镜像，root 按其持有的全量 send 给各 rank 发 send_count[rank] 个元素
 // （send_count/send_start 为 nrank 长的段长与前缀和，如 PUSH_FIELD 的逐 rank 连续段）。
+// 计数/位移是 **int**（同 gatherv；溢出检查由调用方构造表时承担）。
 template <typename T>
-void scatterv(const CommunicationDomain& cd, const T* send, const std::size_t* send_count,
-              const std::size_t* send_start, T* recv, std::size_t count, int root = 0) {
+void scatterv(const CommunicationDomain& cd, const T* send, const std::int32_t* send_count,
+              const std::int32_t* send_start, T* recv, std::size_t count, int root = 0) {
 #ifdef ADM_HAS_MPI
+    static_assert(std::is_same_v<std::int32_t, int>,
+                  "MPI_Scatterv 的计数/位移形参是 const int*；本机 int32_t 须即 int");
     const int nrank = cd.size();
     if (nrank == 1) {
         if (cd.rank() == root) {
@@ -183,10 +204,8 @@ void scatterv(const CommunicationDomain& cd, const T* send, const std::size_t* s
         }
         return;
     }
-    const auto counts = detail::to_int(send_count, nrank);
-    const auto starts = detail::to_int(send_start, nrank);
-    MPI_Scatterv(send, counts.data(), starts.data(), mpi_type<T>(), recv,
-                 detail::checked_count(count), mpi_type<T>(), root, cd.handle());
+    MPI_Scatterv(send, send_count, send_start, mpi_type<T>(), recv, detail::checked_count(count),
+                 mpi_type<T>(), root, cd.handle());
 #else
     (void)cd;
     (void)root;
@@ -195,28 +214,29 @@ void scatterv(const CommunicationDomain& cd, const T* send, const std::size_t* s
 #endif
 }
 
-// 变长全互换：FFT 倒↔实转置的唯一通信原语（计数来自 T005 FftGridRankPartition）。
+// 变长全互换：FFT 倒↔实转置与 slab↔小盒交换的唯一通信原语。
+// 计数/位移是 **int**（MPI 计数语义；ADR-0079 D1/D2）：≤INT_MAX 的溢出检查由 setup 期一次
+// 承担（T005 int 镜像 / BoxCommunicationPlan int 表经 detail::checked_count 派生），故热路径
+// 不再逐调用做 size_t→int 转换（零项目侧分配）。
 template <typename T>
-void alltoallv(const CommunicationDomain& cd, const T* send, const std::size_t* send_count,
-               const std::size_t* send_start, T* recv, const std::size_t* recv_count,
-               const std::size_t* recv_start) {
+void alltoallv(const CommunicationDomain& cd, const T* send, const std::int32_t* send_count,
+               const std::int32_t* send_start, T* recv, const std::int32_t* recv_count,
+               const std::int32_t* recv_start) {
 #ifdef ADM_HAS_MPI
+    static_assert(std::is_same_v<std::int32_t, int>,
+                  "MPI_Alltoallv 的计数/位移形参是 const int*；本机 int32_t 须即 int");
     const int nrank = cd.size();
     if (nrank == 1) {
         detail::copy_elems(send + send_start[0], recv + recv_start[0],
-                           std::min(send_count[0], recv_count[0]));
+                           static_cast<std::size_t>(std::min(send_count[0], recv_count[0])));
         return;
     }
-    const auto scount = detail::to_int(send_count, nrank);
-    const auto sstart = detail::to_int(send_start, nrank);
-    const auto rcount = detail::to_int(recv_count, nrank);
-    const auto rstart = detail::to_int(recv_start, nrank);
-    MPI_Alltoallv(send, scount.data(), sstart.data(), mpi_type<T>(), recv, rcount.data(),
-                  rstart.data(), mpi_type<T>(), cd.handle());
+    MPI_Alltoallv(send, send_count, send_start, mpi_type<T>(), recv, recv_count, recv_start,
+                  mpi_type<T>(), cd.handle());
 #else
     (void)cd;
     detail::copy_elems(send + send_start[0], recv + recv_start[0],
-                       std::min(send_count[0], recv_count[0]));
+                       static_cast<std::size_t>(std::min(send_count[0], recv_count[0])));
 #endif
 }
 

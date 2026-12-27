@@ -2,7 +2,7 @@
 
 被测（只改调用方，数值 kernel 一字不改）：
 
-- ``run_scf._setup._setup_ewald``：从 PP 袋读逐物种价电子数 ``z_per_species``，按边界派生的
+- ``driver._setup._setup_ewald``：从 PP 袋读逐物种价电子数 ``z_per_species``，按边界派生的
   ``species_index`` 取逐原子电荷 ``atom_charges = z_per_species[species_index]``，再喂
   :func:`adm.scf.ewald.calc_ewald_energy`。``nspecies == 1`` 时逐位等于原 ``np.full(natom, z)``
   （退化由构造，决策3）。
@@ -13,7 +13,7 @@ Ewald kernel（``calc_ewald_energy`` / ``_calc_reciprocal_sum`` / ``_calc_real_s
 ``_select_alpha``）签名与算法本卡零改：charges 本就逐原子（``S_Z`` = Σ_a Z_a e^{iG·τ_a}、
 ``np.outer(charges, charges)`` 逐对、``Σ charges²`` 自能），本卡只让调用方给逐原子电荷。
 
-全链路 ``nspecies == 1`` 逐位硬门（``run_scf`` vs ``git show HEAD`` 版）在
+全链路 ``nspecies == 1`` 逐位硬门（``run`` vs ``git show HEAD`` 版）在
 :mod:`test_pp_species_bag`；本文件覆盖 helper 级多物种电荷/电子数/Ewald 能锚点与单物种逐位退化。
 
 运行（abk-py 环境）：
@@ -32,7 +32,7 @@ sys.path.insert(0, str(REPO_ROOT / "python"))
 
 from adm.io import read_upf  # noqa: E402  (须在 sys.path 修正后导入)
 from adm.scf import calc_ewald_energy, prepare_input  # noqa: E402
-from adm.scf.run_scf._setup import (  # noqa: E402
+from adm.scf.driver._setup import (  # noqa: E402
     _calc_number_of_bands,
     _check_occupied_bands,
     _setup_ewald,

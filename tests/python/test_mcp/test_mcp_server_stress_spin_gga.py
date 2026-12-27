@@ -1,4 +1,4 @@
-"""wave-7/18f 发布门（三）：自旋 / GGA 解析应力经 MCP 的 **五格 × 三轨** 矩阵。
+"""wave-7/18f 发布门（三）：自旋 / GGA 解析应力经 MCP 的 **六格 × 三轨** 矩阵。
 
 **矩阵**（每格都是立方胞、Γ-only、``use_nlcc=False``——解析应力两侧必须同一物理口径）：
 
@@ -10,6 +10,7 @@ b          Si.pz-n-nc.UPF                     lda_pz    2      Mermin 展宽 0.0
 c          Si_ONCV_PBE-1.0.upf                pbe       1      GGA 单通道
 d          Si_ONCV_PBE-1.0.upf                pbe       2      GGA 自旋
 e          C_ONCV_PBE-1.0.upf + Si_ONCV_PBE    pbe       2      多物种 × GGA × 自旋（3C-SiC）
+f          C_ONCV_PBE-1.0.upf + Si_ONCV_PBE    pbe       1      多物种 × GGA × 单通道（3C-SiC）
 =========  ================================  ========  =====  ============================
 
 e 格现用**真实** C + Si 闪锌矿（3C-SiC，PBE 平衡晶格 ``a=4.36 Å``，ΣZ=8 偶 ⇒ 闭壳层 ζ=0）：
@@ -18,13 +19,13 @@ e 格现用**真实** C + Si 闪锌矿（3C-SiC，PBE 平衡晶格 ``a=4.36 Å``
 
 〔考古注（wave-10/21d 之前）〕``tests/data`` 曾只有一份 PBE 赝势（``Si_ONCV_PBE-1.0.upf``），
 故 e 格当时把金刚石位拆成 ``["Si", "X"]`` 两个物种、两份赝势都指向同一 UPF——参考腿（Session
-状态级两物种表示）可跑，但 FD 腿（``run_scf``，config 级带 species 校验）因 ``Symbol 'X'`` ≠
+状态级两物种表示）可跑，但 FD 腿（``run``，config 级带 species 校验）因 ``Symbol 'X'`` ≠
 赝势元素 ``'Si'`` 不可构造而 skip。21d 补齐真 C PBE UPF 后该格升级为真实多物种 GGA 自旋检验，
 断言逻辑（同一收敛态对 18e 参考）不变〔判据形态在 wave-12/23k-b 改为 house norm，见常量注释〕。
 
 **每格每轨断言什么**
 
-1. ``run_scf_to_convergence``（skill tool，``use_nlcc=False``）收敛；
+1. ``run_to_convergence``（skill tool，``use_nlcc=False``）收敛；
 2. ``allocate_stress(alpha)`` → ``calc_stress(stress_state=…)`` 回的 ``stress`` 与 **18e Python 参考**
    （``adm.scf.stress_analytic.calc_stress_analytic``）的六个独立分量（Voigt ``xx,yy,zz,yz,xz,xy``）
    在 ``SAME_STATE_FLOOR + SAME_STATE_RTOL[backend]·max|σ|`` 内一致（house norm；见常量注释）；
@@ -44,7 +45,7 @@ GGA/自旋的 XC 对角项用 ``volume/npt·Σ_s v_xc^s ρ_s``——与 C++ 核 
 收敛（18a 的同一构型也如此）；``smearing_sigma=0.02``（Mermin）60 代收敛。展宽只改占据（应力对
 占据线性），不改变被测的七项装配。
 
-FD 腿（``validate_stress_fd`` tool，``@pytest.mark.slow``）：**五格**（a/b/c/d/e）解析 vs 全 SCF 应变中心差分
+FD 腿（``validate_stress_fd`` tool，``@pytest.mark.slow``）：**六格**（a/b/c/d/e/f）解析 vs 全 SCF 应变中心差分
 对角三格 ``≤ 1e-3`` Hartree/Bohr³（ADR-0042 D7：硬截断 G 球重枚举的壳层跳变，**不放宽**）。
 
 **FD 腿为何与参考腿用不同构型/关键字**（``FD_OVERRIDES``）：参考腿查的是 MCP 取数面/装配与 Python
@@ -68,7 +69,7 @@ FD 腿（``validate_stress_fd`` tool，``@pytest.mark.slow``）：**五格**（a
   对角三分量 FD 腿全部收敛（逐腿 35–44 代，``drho ≤ 1e-10``），``max|analytic-fd| = 9.6e-5``
   Hartree/Bohr³（``FD_TOL=1e-3`` 不变）。故 FD 腿直接沿用 ``CASES`` 构型，无需 ``FD_OVERRIDES``。
   〔考古注〕21d 之前 ``tests/data`` 只有一份 PBE 赝势，config 级「两物种 × PBE」不可构造——
-  ``Symbol 'X'`` 与赝势元素 ``'Si'`` 不符会被 ``run_scf`` 的 species 校验拒绝，e 格 FD 腿曾整格 skip。
+  ``Symbol 'X'`` 与赝势元素 ``'Si'`` 不符会被 ``run`` 的 species 校验拒绝，e 格 FD 腿曾整格 skip。
 """
 
 from __future__ import annotations
@@ -106,6 +107,7 @@ from adm.scf.stress_analytic import (  # noqa: E402
 )
 from adm.scf.stress_multispecies import flat_species_tables, species_tables_list  # noqa: E402
 from adm.session._layout import density_rows, mesh_point_count, scatter_rows  # noqa: E402
+from adm.validation import NSPIN2_PBE_TOL_DRHO_FLOOR, validate_stress_fd  # noqa: E402
 from fastmcp import Client  # noqa: E402
 from mcp_server_cases import (  # noqa: E402
     Bridge,
@@ -147,6 +149,10 @@ SAME_STATE_FLOOR = 1e-12
 SAME_STATE_RTOL = {"threads": 1e-7, "gpu": 1e-7, "mpi": 5e-7}
 #: 解析 vs 全 SCF FD 的容差（ADR-0042 D7；与 16c-5 应力门、FD harness 同一数字）。
 FD_TOL = 1e-3
+#: 解析-解析（生产 ``calc_stress`` vs harness 解析腿）判据 = ``ALIGNED_TOL + ALIGNED_RTOL·scale``
+#: （house norm，与 21b MCP 门同口径；harness 自旋/GGA 腿 G 球对齐驻留密度行后到 1e-8 级）。
+ALIGNED_TOL = 1e-8
+ALIGNED_RTOL = 1e-7
 
 LATTICE_ANGSTROM = 5.43
 CUTOFF_HARTREE = 20.0
@@ -155,6 +161,13 @@ SPIN_SIGMA = 0.02
 
 TIGHT_SCF = {"max_iter": 300, "tol_drho": 1e-11, "tol_energy": 1e-11}
 GGA_SCF = {"max_iter": 400, "tol_drho": 1e-10, "tol_energy": 1e-10}
+#: nspin2×pbe 的 FD 腿口径（ADR-0082 D13/D9 登记地板）：libxc 7.2.1 的 ``GGA_C_PBE`` 在 ζ=0 给
+#: 上下通道差 ≤1 ulp ⇒ ``use_symmetry=False``（harness 强制）的磁化通道残差地板 ~2.5e-9，
+#: ``tol_drho=1e-10`` 下磁化通道残差在放松头几步就会超过 ``10× 首步`` 被发散早停（首步 ~6e-9 →
+#: 6e-7）。取产品登记的默认地板 ``adm.validation.NSPIN2_PBE_TOL_DRHO_FLOOR=1e-8``（与
+#: ``validate_stress_fd`` 的默认逐字同源，不新造数字）。实测该组合下腿 33–41 代收敛、
+#: ``max|解析−fd| = 2.60e-8``（≪ ``FD_TOL=1e-3``）。**只用于 FD 腿**（参考腿走对称路径仍 1e-10）。
+GGA_SPIN_SCF = {**GGA_SCF, "tol_drho": NSPIN2_PBE_TOL_DRHO_FLOOR}
 
 BACKENDS = ("threads", "gpu", "mpi")
 #: 逐 backend 的 ``init_session`` 入参（mpi 轨由 server 自己拉起计算子进程，client 零 MPI）。
@@ -194,7 +207,7 @@ def _smearing(options):
     return {**options, "smearing_sigma": SPIN_SIGMA, "smearing_method": "fermi-dirac"}
 
 
-#: 五格矩阵：``id -> (原始输入, run_scf_to_convergence 的关键字)``。
+#: 六格矩阵：``id -> (原始输入, run_to_convergence 的关键字)``。
 CASES = {
     "a_multispecies_lda_nspin1": (
         _diamond(["C", "Si"], [str(C_LDA), str(SI_LDA)], "lda_pz"),
@@ -207,6 +220,12 @@ CASES = {
         # 真实 3C-SiC 闪锌矿 PBE 构型（a=4.36 Å = PBE 平衡晶格）；σ=0（ζ=0 闭壳层绝缘体），
         # 同一构型同时供参考腿与 FD 腿（实测两腿均收敛，见模块 docstring 的 e 格条）。
         _diamond(["C", "Si"], [str(C_PBE), str(SI_PBE)], "pbe", 2, lattice_angstrom=4.36),
+        GGA_SCF,
+    ),
+    "f_multispecies_pbe_nspin1": (
+        # e 格的 nspin=1（单通道 GGA）版：同一 3C-SiC PBE 构型（a=4.36 Å，ΣZ=8 偶闭壳层 σ=0）；
+        # 钉多物种 GGA nspin=1 的 ①⑤ 走单通道路径 + ③ 走 GGA 通量，参考腿与 FD 腿同此构型。
+        _diamond(["C", "Si"], [str(C_PBE), str(SI_PBE)], "pbe", 1, lattice_angstrom=4.36),
         GGA_SCF,
     ),
 }
@@ -236,10 +255,14 @@ FD_OVERRIDES = {
         CASES["b_si_lda_nspin2"][0],
         dict(TIGHT_SCF),
     ),
+    # d/e 两格是 nspin2×pbe：FD 腿强制 use_symmetry=False ⇒ 磁化通道在 D13 登记的噪声地板上
+    # （见 ``GGA_SPIN_SCF`` 注释）；构型不变、容差 FD_TOL 不变。
+    "d_si_pbe_nspin2": (CASES["d_si_pbe_nspin2"][0], dict(GGA_SPIN_SCF)),
+    "e_multispecies_pbe_nspin2": (CASES["e_multispecies_pbe_nspin2"][0], dict(GGA_SPIN_SCF)),
 }
 
 #: FD 腿无法构造的格（跳过并说明；参考腿保留该格）。wave-10/21d 补齐真 C PBE UPF 后暂空：
-#: 五格全部可构造（机制保留，供将来新增不可构造构型）。
+#: 六格全部可构造（机制保留，供将来新增不可构造构型）。
 FD_MISSING = {}
 
 
@@ -393,7 +416,7 @@ async def _measure(case, backend):
         session_id = str(opened["context"]["session_id"])
         try:
             scf = await bridge.call(
-                "run_scf_to_convergence",
+                "run_to_convergence",
                 session_id=session_id,
                 config=wire(raw),
                 use_nlcc=False,
@@ -476,7 +499,7 @@ async def _measure(case, backend):
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("case", sorted(CASES))
 def test_calc_stress_matches_python_reference_on_shared_converged_state(case, backend):
-    """五格 × 三轨：``calc_stress`` 的六个独立分量对 18e Python 参考在 ``TOL·max|σ|`` 内。"""
+    """六格 × 三轨：``calc_stress`` 的六个独立分量对 18e Python 参考在 ``TOL·max|σ|`` 内。"""
     reason = _skip_reason(backend)
     if reason is not None:
         pytest.skip(reason)
@@ -504,6 +527,32 @@ def test_calc_stress_matches_python_reference_on_shared_converged_state(case, ba
 
 
 @pytest.mark.slow
+@pytest.mark.timeout(1800)
+@pytest.mark.parametrize("case", ["b_si_lda_nspin2", "c_si_pbe_nspin1", "d_si_pbe_nspin2"])
+def test_harness_analytic_matches_calc_stress_on_resident_g_rows(case):
+    """wave-26/G1：自旋/GGA 解析-解析 ≤1e-8（harness 解析腿 G 球对齐驻留密度行，同 21b）。
+
+    覆盖 ``nspin=2×lda_pz`` 与 ``nspin∈{1,2}×pbe`` 三格；``components=(0,)`` 只让 FD 腿做一格
+    （解析应力的完整 ``(3, 3)`` 总会回传），故对照的是整张解析应力矩阵。
+    """
+    raw, options = CASES[case]
+    measured = asyncio.run(_measure(case, "threads"))
+    record = validate_stress_fd(
+        raw, step_strain=1e-3, scf_kwargs={**options, "use_symmetry": False}, components=(0,)
+    )
+    assert record.to_metadata()["system"]["g_sphere_source"] == "resident_density_rows"
+    reference = voigt(record.analytic_stress)
+    deviation = float(np.max(np.abs(measured["mine"] - reference)))
+    scale = float(np.max(np.abs(measured["mine"])))
+    tolerance = ALIGNED_TOL + ALIGNED_RTOL * scale
+    print(f"[{case}] max|calc_stress - harness analytic| = {deviation:.3e} "
+          f"(max|matrix| = {scale:.3e}, tolerance = {tolerance:.3e})")
+    assert deviation <= tolerance, (
+        f"{case}: max|calc_stress - harness analytic| = {deviation:.3e} > {tolerance:.3e}"
+    )
+
+
+@pytest.mark.slow
 @pytest.mark.timeout(1800)  # pytest.ini 全局 600 s；本门 4 格 × 7 次紧 SCF 实测 > 10 min（就近覆盖）
 @pytest.mark.parametrize("case", sorted(CASES))
 def test_calc_stress_closes_against_finite_difference(case):
@@ -520,7 +569,7 @@ def test_calc_stress_closes_against_finite_difference(case):
                 "validate_stress_fd",
                 config=wire(raw),
                 step_strain=1e-3,
-                scf_kwargs={**options, "use_nlcc": False},
+                scf_kwargs={**options, "use_nlcc": False, "use_symmetry": False},
                 components=[0, 1, 2],
             )
 

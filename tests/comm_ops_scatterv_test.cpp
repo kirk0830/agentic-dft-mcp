@@ -9,6 +9,8 @@
 #include "adm/parallel/comm_ops.h"
 #include "adm/parallel/communication_domain.h"
 
+#include "allocation_probe.h"
+
 namespace {
 
 // 各 dtype 的可辨识样本值：按全局下标编码，使「段内值 == full[start+idx]」可逐元素核对。
@@ -59,19 +61,28 @@ struct sample<bool> {
     }
 };
 
-// 逐 rank 段长与前缀和（scatterv 的 send_count/send_start 口径）。
+// 逐 rank 段长与前缀和（scatterv 的 send_count/send_start 口径；ADR-0079 P3：int 表）。
 struct SegmentPlan {
-    std::vector<std::size_t> counts;
-    std::vector<std::size_t> starts;
+    std::vector<std::int32_t> counts;
+    std::vector<std::int32_t> starts;
     std::size_t total = 0;
 };
 
+std::size_t need_count(const SegmentPlan& plan, int rank) {
+    return static_cast<std::size_t>(plan.counts[static_cast<std::size_t>(rank)]);
+}
+
+std::size_t need_start(const SegmentPlan& plan, int rank) {
+    return static_cast<std::size_t>(plan.starts[static_cast<std::size_t>(rank)]);
+}
+
 void finalize_plan(SegmentPlan& plan) {
-    plan.total = 0;
+    std::size_t total = 0;
     for (std::size_t plan_index = 0; plan_index < plan.counts.size(); ++plan_index) {
-        plan.starts[plan_index] = plan.total;
-        plan.total += plan.counts[plan_index];
+        plan.starts[plan_index] = static_cast<std::int32_t>(total);
+        total += static_cast<std::size_t>(plan.counts[plan_index]);
     }
+    plan.total = total;
 }
 
 // 不均匀段长：段长 = rank+1，且 rank 1 段长恒为 0（nrank ≥ 2 时即「零计数 rank」）。
@@ -81,8 +92,7 @@ SegmentPlan make_uneven_plan(int nrank) {
     plan.starts.resize(static_cast<std::size_t>(nrank), 0);
     for (int irank = 0; irank < nrank; ++irank) {
         const bool empty_rank = (irank == 1);
-        plan.counts[static_cast<std::size_t>(irank)] =
-            empty_rank ? 0 : static_cast<std::size_t>(irank) + 1;
+        plan.counts[static_cast<std::size_t>(irank)] = empty_rank ? 0 : irank + 1;
     }
     finalize_plan(plan);
     return plan;
@@ -95,8 +105,7 @@ SegmentPlan make_sparse_plan(int nrank) {
     plan.starts.resize(static_cast<std::size_t>(nrank), 0);
     for (int irank = 0; irank < nrank; ++irank) {
         const bool empty_rank = (irank % 2 == 0);
-        plan.counts[static_cast<std::size_t>(irank)] =
-            empty_rank ? 0 : 2 * (static_cast<std::size_t>(irank) + 1);
+        plan.counts[static_cast<std::size_t>(irank)] = empty_rank ? 0 : 2 * (irank + 1);
     }
     finalize_plan(plan);
     return plan;
@@ -107,7 +116,7 @@ constexpr std::size_t TAIL_SLACK = 2;
 // scatterv 后逐元素核对：本 rank 收到 full[starts[rank] .. +counts[rank])，且 recv 尾部哨兵不动。
 template <typename T>
 void verify_segments(const adm::CommunicationDomain& cd, const SegmentPlan& plan, int root = 0) {
-    const std::size_t local = plan.counts[static_cast<std::size_t>(cd.rank())];
+    const std::size_t local = need_count(plan, cd.rank());
 
     std::unique_ptr<T[]> full(new T[plan.total]);
     for (std::size_t idx = 0; idx < plan.total; ++idx) {
@@ -126,7 +135,7 @@ void verify_segments(const adm::CommunicationDomain& cd, const SegmentPlan& plan
 
     adm::scatterv(cd, full.get(), plan.counts.data(), plan.starts.data(), recv.get(), local, root);
 
-    const std::size_t start = plan.starts[static_cast<std::size_t>(cd.rank())];
+    const std::size_t start = need_start(plan, cd.rank());
     for (std::size_t idx = 0; idx < local; ++idx) {
         EXPECT_EQ(recv[idx], full[start + idx]) << "rank " << cd.rank() << " 段内第 " << idx;
     }
@@ -138,7 +147,7 @@ void verify_segments(const adm::CommunicationDomain& cd, const SegmentPlan& plan
 // scatterv ∘ gatherv 往返：scatter 分段再 gather 重构，重构全量与原始全量逐位相等。
 template <typename T>
 void verify_roundtrip(const adm::CommunicationDomain& cd, const SegmentPlan& plan) {
-    const std::size_t local = plan.counts[static_cast<std::size_t>(cd.rank())];
+    const std::size_t local = need_count(plan, cd.rank());
 
     std::unique_ptr<T[]> full(new T[plan.total]);
     for (std::size_t idx = 0; idx < plan.total; ++idx) {
@@ -164,7 +173,7 @@ TEST(CommOpsScattervTest, ScattervDeliversUnevenSegments) {
     const adm::CommunicationDomain cd;
     const SegmentPlan plan = make_uneven_plan(cd.size());
     if (cd.size() > 1) {
-        EXPECT_EQ(plan.counts[1], 0U); // 覆盖「零计数 rank」同时参与集合调用
+        EXPECT_EQ(plan.counts[1], 0); // 覆盖「零计数 rank」同时参与集合调用
     }
     verify_segments<double>(cd, plan);
 }
@@ -199,6 +208,43 @@ TEST(CommOpsScattervTest, ScattervGathervRoundTripIsBitwiseIdentity) {
     verify_roundtrip<std::int64_t>(cd, plan);
     verify_roundtrip<std::uint8_t>(cd, plan);
     verify_roundtrip<bool>(cd, plan);
+}
+
+// ADR-0079 D4/P3 零分配门：scatterv/gatherv 在 MPI 路（nrank>1）与串行早退路均不得有项目侧
+// 堆分配（计数/位移由调用方 int 表给出，原语内部不再构造 to_int 转换 vector）。
+// 探针范围＝项目侧 operator new（不含 MPI 实现内部）。
+TEST(CommOpsScattervTest, MpiPathsAllocateNothing) {
+    const adm::CommunicationDomain cd;
+    const SegmentPlan plan = make_uneven_plan(cd.size());
+    const std::size_t local = need_count(plan, cd.rank());
+
+    std::unique_ptr<double[]> full(new double[plan.total]);
+    for (std::size_t idx = 0; idx < plan.total; ++idx) {
+        full[idx] = sample<double>::make(idx);
+    }
+    std::unique_ptr<double[]> recv(new double[local + 1]);
+    for (std::size_t idx = 0; idx < local + 1; ++idx) {
+        recv[idx] = sample<double>::make(plan.total + idx);
+    }
+    std::unique_ptr<double[]> rebuilt(new double[plan.total + 1]);
+
+    std::size_t scatter_allocations = 0;
+    {
+        AllocationProbe probe;
+        adm::scatterv(cd, full.get(), plan.counts.data(), plan.starts.data(), recv.get(), local, 0);
+        scatter_allocations = probe.count();
+    }
+    std::size_t gather_allocations = 0;
+    {
+        AllocationProbe probe;
+        adm::gatherv(cd, recv.get(), local, rebuilt.get(), plan.counts.data(), plan.starts.data(),
+                     0);
+        gather_allocations = probe.count();
+    }
+    EXPECT_EQ(scatter_allocations, 0U)
+        << "scatterv 计数/位移已 int 化，原语不得再分配（nrank=" << cd.size() << "）";
+    EXPECT_EQ(gather_allocations, 0U)
+        << "gatherv 计数/位移已 int 化，原语不得再分配（nrank=" << cd.size() << "）";
 }
 
 } // namespace

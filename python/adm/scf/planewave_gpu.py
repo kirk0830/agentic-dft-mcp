@@ -17,6 +17,10 @@ cuFFT 与 numpy 的 pocketfft 只在浮点舍入上不同（约 ``1e-15`` 相对
 
 输入输出类型：传入 numpy 数组时内部 host→device→host 后返回 numpy；传入 cupy 数组时
 **零拷贝**在设备上完成并返回 cupy 数组（调用方决定数据驻留，ADR-0014 零拷贝意识）。
+
+谱求导两核（:func:`calc_grid_gradient` / :func:`calc_grid_divergence`，wave-36/N3b）：**逐式镜像**
+:func:`adm.scf.planewave.calc_grid_gradient` / ``calc_grid_divergence``（GGA device 势与应力通量场
+共用），复用上面同一对 cuFFT 契约（``fft_grid_to_g`` / ``fft_g_to_grid``），不新造物理。
 """
 
 from __future__ import annotations
@@ -90,3 +94,76 @@ def fft_g_to_grid(field_g, grid_shape):
     on_device = isinstance(field_g, cupy.ndarray)
     transformed = _transform_scaled(cupy, field_g, grid_shape, forward=False)
     return transformed if on_device else cupy.asnumpy(transformed)
+
+
+def _check_flat_grid(cupy, field, vectors, grid_shape):
+    """展开实空间场并校验 ``g_cart`` 形状（谱求导的两个公共前置条件，镜像 numpy 版）。"""
+    values = cupy.asarray(field, dtype=cupy.float64)
+    npt = int(np.prod(grid_shape))
+    if int(values.shape[-1]) != npt:
+        raise ValueError(f"field length {int(values.shape[-1])} does not match grid {tuple(grid_shape)}")
+    cart = cupy.asarray(vectors, dtype=cupy.float64)
+    if tuple(cart.shape) != (npt, 3):
+        raise ValueError(f"g_cart must be ({npt}, 3), got {tuple(cart.shape)}")
+    return values, cart
+
+
+def calc_grid_gradient(field_grid, g_cart, grid_shape):
+    """实空间网格场的谱梯度 ``∇f(r) = Σ_G iG·f(G)·e^{iG·r}``（GPU/cuFFT，三笛卡尔分量）。
+
+    **逐式镜像** :func:`adm.scf.planewave.calc_grid_gradient`（同一对 ``fft_grid_to_g`` /
+    ``fft_g_to_grid``、同一 ``1j·G_a·f(G)``、对实场取实部）：离散算子与 FFT 约定自洽，禁新造物理。
+    传入 cupy 数组时全程留设备（零拷贝，返回 cupy 数组）；传入 numpy 数组时内部 H2D/D2H 后返回
+    numpy（与 :func:`fft_grid_to_g` 同口径）。
+
+    Args
+        field_grid: 实空间场，末维长 = ``prod(grid_shape)``（(npt,) 或批量为 (..., npt)）。
+        g_cart: (npt, 3) 倒格矢（Bohr⁻¹，FFT 频率序）。
+        grid_shape: FFT 网格各轴点数。
+
+    Returns
+        ``(..., npt, 3)`` float64：分量维在最后。
+
+    Raises
+        ValueError: 场的末维与网格不符，或 ``g_cart`` 不是 (npt, 3)。
+    """
+    cupy = _import_cupy()
+    on_device = isinstance(field_grid, cupy.ndarray)
+    values, cart = _check_flat_grid(cupy, field_grid, g_cart, grid_shape)
+    spectrum = fft_grid_to_g(values, grid_shape)
+    gradient = cupy.stack(
+        [fft_g_to_grid(1j * cart[:, axis] * spectrum, grid_shape).real for axis in range(3)],
+        axis=-1,
+    )
+    return gradient if on_device else cupy.asnumpy(gradient)
+
+
+def calc_grid_divergence(field_cart, g_cart, grid_shape):
+    """实空间矢量场的谱散度 ``∇·A(r) = Σ_a ∂_a A_a``（GPU/cuFFT；``A`` 分量给在末维）。
+
+    **逐式镜像** :func:`adm.scf.planewave.calc_grid_divergence`：同一离散算子
+    ``IFFT(iG·FFT(·))`` 的逐分量求和，故与 ``-∇·(2·vsigma·∇ρ)`` 的隐式泛函导数一致。
+    传入 cupy 数组时全程留设备（零拷贝，返回 cupy 数组）；numpy 输入返回 numpy。
+
+    Args
+        field_cart: 实空间矢量场，末维 3（(npt, 3)），其前可带批量维。
+        g_cart: (npt, 3) 倒格矢（Bohr⁻¹）。
+        grid_shape: FFT 网格各轴点数。
+
+    Returns
+        与 ``field_cart`` 去掉末维同形（float64）。
+
+    Raises
+        ValueError: 末维不是 3，或场/``g_cart`` 形状不符。
+    """
+    cupy = _import_cupy()
+    on_device = isinstance(field_cart, cupy.ndarray)
+    values = cupy.asarray(field_cart, dtype=cupy.float64)
+    if int(values.shape[-1]) != 3:
+        raise ValueError(f"field_cart last dimension must be 3, got {tuple(values.shape)}")
+    components = cupy.moveaxis(values, -1, 0)  # (3, ..., npt)：逐分量沿末维
+    flat, cart = _check_flat_grid(cupy, components, g_cart, grid_shape)
+    spectrum = fft_grid_to_g(flat, grid_shape)
+    summed = cupy.einsum("a...i,ia->...i", spectrum, cart)  # Σ_a A_a(G)·iG_a
+    divergence = fft_g_to_grid(1j * summed, grid_shape).real
+    return divergence if on_device else cupy.asnumpy(divergence)

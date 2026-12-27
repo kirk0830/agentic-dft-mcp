@@ -203,8 +203,11 @@ def _declarations_of(
 
 
 def _item_to_json(record: Mapping[str, object]) -> dict[str, Any]:
-    """单项契约记录 → JSON 声明（去掉 ``order`` 会话序与表数组，项序由列表顺序承载）。"""
-    return {
+    """单项契约记录 → JSON 声明（去掉 ``order`` 会话序与表数组，项序由列表顺序承载）。
+
+    内置项带 ``strategy`` / ``canonical`` / ``strategies`` 词表（E2 声明维）；自定义项无 strategy 维。
+    """
+    item: dict[str, Any] = {
         "name": str(record["name"]),
         "kind": str(record["kind"]),
         "quantity": str(record["quantity"]),
@@ -216,6 +219,11 @@ def _item_to_json(record: Mapping[str, object]) -> dict[str, Any]:
         "act": str(record["act"]),
         "structure": str(record.get("structure") or ""),
     }
+    if "strategy" in record:
+        item["strategy"] = str(record["strategy"])
+        item["canonical"] = str(record["canonical"])
+        item["strategies"] = [str(name) for name in record["strategies"]]  # type: ignore[union-attr]
+    return item
 
 
 def _contract_to_json(
@@ -436,7 +444,7 @@ def rebuild_expression(
         name = str(item["name"])
         kind = str(item["kind"])
         if kind != CUSTOM_KIND:
-            expression.add(name, kind)
+            expression.add(name, kind, strategy=item.get("strategy"))
             continue
         contract = dict(item["contract"])
         if str(item.get("structure") or ""):

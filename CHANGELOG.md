@@ -3,6 +3,125 @@
 格式：`## [版本] - YYYY-MM-DD`；只记**对外可见**的变化（产品入口 / tool 面 / 物理能力 / 环境前置）。
 内部重构与卡级细节在 `.qoder/docs/tasks/` 与 `.qoder/docs/adr/`（本地私有，ADR-0044），不在此重复。
 
+## [0.1.3] - 2026-12-27
+
+### 新增
+
+- **原子中心掩码范围分离盒算子（ADR-0085）与策略工具面**：`hpsi` / `eigensolve` / `calc_energy` /
+  `forces` / `calc_stress` 新增 `strategy`（`"canonical"` 默认逐位不变 / `"box"`）与 `kb_strategy`
+  （`"box_uniform"` / `"box_spherical"`）；自洽盒能量/力/应力三轨（threads / MPI / GPU）可用，
+  支持非正交晶胞与 `nspin=2` 基本门（后者输入形状/通道约定见指南）；`allocate_boxes` 支持非正交
+  分数几何参数，新增 `init_box_cache` / `init_vloc_lr_g` 两个 MCP 盒初始化工具。MCP 工具总数现为
+  **85**（渐进式披露分组不变，默认 core 工具数不变）。
+- **去算符通用积木（G-A 到 G-D，8 个 `kernel` 组 MCP 工具）**：
+  - `build_point_stencil` / `point_stencil_tables`：构建任意点集插值核与基表；
+  - `stencil_gather_points` / `stencil_scatter_points`：任意点集插值采样与精确回散（W/Wᵀ 对偶）；
+  - `radial_basis_table`：径向/球谐基值与梯度表；
+  - `quadratic_form_value` / `quadratic_form_contract`：通用二次型能量与力收缩；
+  - `field_form_factor_force`：形式因子力与能量。
+  缩放因子显式可传，不绑定 UPF / KB 驻留，供 agent 在公开原语上自行仿写新算符。
+- **公开实现指南与 MCP 资源**：`docs/range-separated-operators.md`（README 已加链接）与 MCP 资源
+  `adm://range-separation-guide`、`SERVER_INSTRUCTIONS` 新增段，含非内置算子纯公开原语仿写方法与
+  三轨实测性能/精度表。
+
+### 变更
+
+- **版本元数据对齐**：Python 包版本与 MCP server 版本统一对齐到 `0.1.3`（此前停留在 `0.1.0`）。
+
+### 修正
+
+- `generate_gbas_k` 工具诊断统计误遍历全局基字典键导致的 `TypeError` 修复，正确返回逐 k 平面波数
+  `ng_per_k` 与 `nk`；产物句柄载荷结构不变。
+- 修复非正交（非对角晶格，如 fcc 原胞）晶胞下 GPU 节点对齐盒点索引错误导致的能量/力数值错误
+  （此前旧测试因对称构型伪力未暴露，现已与线程侧跨轨一致）。
+
+### 已知限制与精度口径（机制 H 披露）
+
+- **盒策略当前边界**：Γ 点 only、`use_nlcc=False`（不支持 NLCC 非线性芯修正），
+  `vhartree-box` 独立路线未提供（Hartree 仍按策略规则组装）；生产默认仍推荐 `canonical`
+  作精确基准。
+- **`box_spherical` 默认球盒求积欠分辨**：默认参数（径向阶 6 × 角阶 7）在 8 Ha 级动能截断下
+  径向求积欠分辨，同冻结态下非局域能量对 canonical 可有 `O(0.1–1) Ha` 级偏差；需要高精度
+  非局域能量时须用 `spherical_radial_order`（如提高到 24，对应 `~1e-4 Ha` 量级但球点数与
+  耗时显著增加）做收敛验证。盒 E/F/S 对其自身离散泛函是精确自洽的导数（FD 自洽），
+  不等于对 canonical 任意参数下都已达高精度近似。
+- **小体系性能**：小体系（如 21³ 网格 2 Si 原子测试）上盒策略内环 `hpsi`/能量/力耗时高于
+  canonical（固定变换与插值开销主导），仅部分应力项略快；实测数字见指南 §7。
+- **已知基线偶发非逐位项**：`tests/python/test_gpu_session/test_gpu_psinkr.py` 中球格点叶跨次
+  重建的 `tobytes()` 偶发 **1 ULP** 级非逐位差异（容差断言不受影响，基线既有非本版引入，
+  列入后续清理）。
+
+### 变更（环境前置 · 数值面）
+
+- **libxc 5.2.3 → 7.2.1 全仓升级（ADR-0082 D8 用户裁决）**：C++ 依赖 env `adm-deps` 的源码构建
+  改为 libxc **7.2.1** 纯 C / CPU/AOT host 构建（`ENABLE_CUDA=OFF`；SONAME `libxc.so.9` →
+  `libxc.so.15`，`.pc` Version=7.2.1）；tarball 无国内镜像，经用户一次性授权从 gitlab 国际源取
+  并 SHA256 钉死（`tools/deps-lock.json`）。setup 脚本/CI/构建下界同步；Python ctypes 桥改为
+  `xc_func_alloc`/`xc_func_free` 堆分配（消 struct 布局耦合）＋版本守卫接受 7.x＋soname 搜索序
+  `libxc.so.15`。C++ 侧仅补 `#include <xc_funcs.h>`（7.x 的 `xc.h` 不再顺带包含泛函 id 宏）。
+  - **数值影响（对外可见）**：以 7.2.1 重生成全部 libxc golden（nspin1 X/PZ 漂 ≤1.3e-15）并重基线
+    受影响数值门。已量化的跨版本漂移（GB-X1/GB-X2）：`GGA_C_PBE` 良态逐点 ≤1.1e-11、真空尾
+    rel=1.0（相关泛函低密度截断 7.2.1 从 ρ≈1e-15 起、5.2.3 从 ρ≈1e-12 起）；`nspin2` 的
+    `LDA_C_PZ` **ζ=±1 空通道** ~1e-7（唯一显著的 LDA 项）；`LDA_C_PW` 低密度尾（ρ≲3e-11）
+    相对 ≤8.3e-9。`lda_pz`×nspin1 闭式主路径不经 libxc ⇒ 逐位基线不变。
+  - 不涉及产品 tool 面/wire 契约变化；**同一 `libxc.so.15` 同进程只能有一份**（cuda 与 cpu 变体
+    同 SONAME，GB-X1 §1.4④）——cuda 变体留待后续卡，且不与本 cpu 变体同进程加载。
+
+### 变更（数值面 · 本征求解收敛判据）
+
+- **Davidson 残差双门判据＋未收敛诚实暴露（ADR-0083，修订 ADR-0023 决策 4）**：三轨（Python /
+  GPU / C+++MPI）本征求解器的逐带收敛判据由「仅 |Δε|」改为**双门并联**——
+  真残差 `‖(H−εS)ψ_Ritz‖ < residual_tolerance` **且** `|Δε| < energy_tolerance` 两门皆过才判该带
+  收敛（残差复用已缓存的 Ritz 残差，零额外 apply_h/算符作用）。
+  - **未收敛不再静默**：达 `max_iterations` 仍有带未收敛时状态为 `NOT_CONVERGED`（MCP `eigensolve` /
+    `solve_warm` diagnostics 回 `status="not_converged"`＋逐带 `converged_per_band`＋逐带真残差范数
+    `residual_norms`，server 不硬报错，由 agent 自决续迭代/调容差/中止）。
+  - **首轮语义**：首轮仅精确本征基猜测（残差 ~0，<1e-12）判收敛；warm-start 猜（如上一代波函数，
+    残差 ~1e-5 量级）首轮不判收敛、进入迭代由 |Δε| 门驱动精度（~1e-10 档），避免 1 轮 lazy 假收敛。
+  - **缺省容差**：`residual_tolerance` 缺省 **1e-5 Ha**（定位为抓粗差假收敛的安全网；可达档，
+    高于冻结非正交扩增变体在近简并体系的残差停滞地板），`energy_tolerance` 缺省保持 **1e-10 Ha**；
+    `eigensolve` / `solve_warm` 均作参数暴露（kernel 签名＋MCP tool 入参）。
+  - **接口**：`eigensolve` 请求 wire 增加 `residual_tolerance` 字段（C++ / MPI 侧同形）；本征 kernel
+    返回增加逐带残差范数。三轨（threads / gpu / mpi）同契约。
+  - **数值影响（对外可见）**：近简并体系假收敛被抓（N3a2 错带残差 ~1e-3 ≫ tolR，报 `not_converged`）；
+    良态体系默认容差下仍收敛（Si Γ 参考环 18 → 22 代）；逐位 golden 基线随判据行为变更重铸。
+    旧的「vs `git show HEAD` 逐位相同」测试不变量（`test_pp_species_bag` /
+    `test_force_kb_species` 的 `*_bitwise_identical_to_head`）因故意数值变更退休。
+
+### 修正（验证契约 · 收敛判据）
+
+- **应力 FD 验证的 nspin2×pbe 收敛口径（ADR-0082 D13）**：`validate_stress_fd` 的默认
+  `tol_drho` 由 1e-11 放宽到 **1e-8**，**仅**当构型是 `nspin=2` 且 `xc="pbe"`（libxc 7.2.1 的
+  `GGA_C_PBE` 在 ζ=0 给上下通道差 ≤1 ulp ⇒ `use_symmetry=False` 的磁化通道残差地板 ~2.5e-9，
+  1e-11 不可达，FD 腿会被收敛门误标 `leg_not_converged`）；其他组合保持 1e-11、`tol_energy`
+  不变、调用方显式 `scf_kwargs` 仍逐键覆盖默认。地板常量
+  `adm.validation.NSPIN2_PBE_TOL_DRHO_FLOOR` 显式钉死。
+- **SCF 发散 watchdog 修误判**：发散早停的 ratio 判据不再把**零起点通道**（首步残差 ≤
+  `tol_drho`，典型为 ζ=0 的磁化通道 m≡0 起步）算进去——它的「相对首步放大 N 倍」无物理含义，
+  会误杀正在放松收敛的自旋+GGA 轨迹。真发散通道（起点是非自洽密度残差 O(1e-2)）仍被捉。
+  内部实现改动（`adm.scf.driver` 的收敛诊断），不改 tool/wire 契约。
+- **ζ=0 闭壳层 XC 势自旋对称化（ADR-0082 D14）**：自旋 XC 势核（LDA / GGA PBE）在**严格闭壳层**
+  （`nspin=2` 且 `ρ_up == ρ_down` 逐位）时把两自旋通道的 `v_xc` 取平均（GGA 的 `vsigma_uu/dd`
+  同步，保证通量场与势同源）。**物理正当性**：闭壳层本应自旋对称，libxc 7.2.1 的 `GGA_C_PBE`
+  逐通道求值在 ζ=0 给 `vrho_up/vrho_down` ≤1 ulp 的差（5.2.3 逐位相等）是数值伪影非物理，
+  对称化是**恢复物理不变量**，不是改物理凑一致。仅严格 ζ=0 生效（判据逐位相等、零容差）：
+  真磁体系（ζ≠0）与 `nspin=1` 逐位不变，逐位基线（lda_pz×nspin1 闭式）不受影响。效果：闭壳层
+  自旋 GGA 的虚假通道磁化（1 ulp 势差经 Davidson 近简并本征分解放大成 1e-3）与 SCF 极限环消除
+  （Si₂ 金刚石 nspin2×PBE 斜应变 FD 闭环收敛 53 代、m≡0；此前 400 代不收敛）。内部数值核改动，
+  不改 tool/wire 契约。
+
+## [0.1.2] - 2026-12-18
+
+### 新增
+
+- **MCP `fastmcp` v4 迁移与工具渐进式披露分组/导航（ADR-0057）**：按工具组渐进披露，新增
+  `select_tool_group` 等导航 tool，默认仅暴露 core 组与始终可见 tool。
+- **Wave B/C/D 工具面增强**：工具描述、元数据与分页/可观测性增强，支持按需解锁与列目录。
+- **`execute_sequence` 批量执行 PoC 与 `OP_EXEC_SEQUENCE` 批量 RPC**：一次调用录制-重放多个
+  tool 调用；MPI 侧批量 RPC 以单帧承载 N 次调用，降低往返开销。
+
+（本节为 v0.1.3 发版时对 tag `v0.1.2` 的补记，此前发 tag 时漏建小节）
+
 ## [0.1.1] - 2026-12-13
 
 ### 新增
@@ -168,7 +287,7 @@
   该保留的逐位判据（真空点精确 0、同二进制重复性、结构零）全部保留。每个常数按实测最坏偏差或
   物理下界推导定档并附裕度。零产品代码改动，golden 逐位不变（`a1c80de6…`），逐位哨兵未放松。
 - **Python oracle 判据改「相对 + 绝对底」形态（ADR-0050 A1.1①②）**：三处测试判据从「纯绝对」改为
-  house norm——参考环与 `run_scf` 的统一对照 helper（`test_session/test_reference/conftest.py`
+  house norm——参考环与 `run` 的统一对照 helper（`test_session/test_reference/conftest.py`
   的 `assert_matches_oracle`）由 `1e-8` 绝对改为 `1e-8 + 1e-6·|oracle|`；自旋/GGA 与应力 golden
   两族的既有常数同形态补相对项（`GOLDEN_RTOL = 1e-10`）；MCP 解析应力对 Python 参考的对照按
   `max|σ|` 归一并按后端分档（threads/gpu `1e-7`、mpi `5e-7`）。理由：这些被测量是对消主导、
@@ -236,7 +355,7 @@
 ### 新增
 
 - **MCP 原语服务器（47 个 tool）**：session 管理 12 + setup 备料 6 + 热点核 10 + 非热点数值 14 +
-  数据平面 2（`inspect_field` / `push_field`）+ skill/验证 3。`run_scf` 仍是冻结 oracle，不暴露。
+  数据平面 2（`inspect_field` / `push_field`）+ skill/验证 3。`run` 仍是冻结 oracle，不暴露。
 - **自描述 metadata**（`docs/design/mcp-metadata-schema.md`）：每条回传带物理语义/格式单位/上下文
   溯源/affordances/句柄五要素；失败同构（`error.code`）。
 - **数据平面句柄**：`buf://session/<id>/<field>` 与 `buf://prep/<kind><n>`；数组元素数 ≤ 4096 才内联。
@@ -259,7 +378,7 @@
   活文档（GUIDE / RULES / AGENTS / docs/design / docs/env）同步 adm 名（历史文档保留旧名）。
 - **应力完整性（wave-7，2026-12-11）**：解析应力支持**任意物种数**（局域/KB 非局域/NLCC 三项
   驱动层逐物种调核累加，C++ 分项核公式零改）× **共线自旋**（`nspin=2`）× **GGA（PBE）**；
-  驻留参考环与 MCP skill `run_scf_to_convergence` 同步解锁；`calc_stress` 增 `stress_state` /
+  驻留参考环与 MCP skill `run_to_convergence` 同步解锁；`calc_stress` 增 `stress_state` /
   `species_index` 入参（自旋/GGA 取数面经句柄图）。三轨（threads/GPU/MPI）原语面同形。
 - **收官矩阵经 MCP 三轨实测**：对 Python 参考腿 15/15 ≤1e-12；对全 SCF 应变 FD 腿
   多物种 LDA 9.0e-5 / 自旋 LDA 1.2e-10 / GGA 3.1e-7 / 自旋 GGA 3.1e-7 Hartree/Bohr³（容差 1e-3 未放宽）。

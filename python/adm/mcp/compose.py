@@ -16,7 +16,7 @@ __all__ = ["build_composed_server"]
 
 def build_composed_server(
     name: str = "adm-composed",
-    version: str = "0.1.0",
+    version: str = "0.1.3",
     *,
     search: bool | None = None,
     session_state: bool | None = None,

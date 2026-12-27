@@ -25,7 +25,7 @@
 #   gate       可靠全量：纯测试并行（含 slow）+ bitwise 串行 + subprocess 目录串行
 #   bitwise    只跑逐位 golden（串行、不钉线程数）
 #   threading  _core 线程轨（test_bindings_* / test_session / test_mcp，`-m "not slow and not bitwise"`）
-#   libxc      libxc 数值面（test_scf/ + test_stress_spin_gga.py，`-m "not slow and not bitwise"`）
+#   libxc      libxc 数值面（test_scf/ + test_stress_spin_gga/，`-m "not slow and not bitwise"`）
 #   mpi        Stage M MPI 会话轨（test_mpi_session/，`-m "not slow"`；串行 spawn server/mpirun）
 #
 # 环境变量（都有可用默认）：
@@ -167,7 +167,7 @@ if "$py" -c 'import xdist' >/dev/null 2>&1; then
     have_xdist=1
 fi
 
-# 可选依赖 cupy：缺时 gate 阶段 3 对四个顶层 GPU-only 目标显式声明跳过（不吞其它非零）。
+# 可选依赖 cupy：缺时 gate 阶段 3 对 GPU-only 目标（四个顶层 GPU 文件 + test_cupy_cross）显式声明跳过（不吞其它非零）。
 # 只查模块存在（find_spec 不导入，返回 0=存在 / 3=确定缺失）；其它非零为探测异常，原码传播。
 have_cupy=0
 cupy_probe_rc=0
@@ -245,19 +245,31 @@ prepare_parallel_phase() {
 
 #: 会 spawn 子进程（MPI server / GPU / MCP）或占用单卡 GPU 的目录/文件：并行阶段排除，
 #: gate 阶段串行单跑。顶层 GPU 文件与 test_gpu_session/ 同理——cupy 环境里多 worker 会抢
-#: 同一块 RTX 5060，故一并钉在串行阶段；abk-py 无 cupy 时四个顶层 GPU-only 文件在阶段 3
-#: 显式声明跳过（缺可选依赖 cupy），其余目标照常严格跑（真 GPU 覆盖在 abk-gpu 轨）。
-#: test_mpi_fft.py 会 spawn `mpiexec -n 1/2/4`（abk-py 当前无 mpi4py 会 skip，装了就必须进
-#: 串行组）。
+#: 同一块 RTX 5060，故一并钉在串行阶段；abk-py 无 cupy 时 GPU-only 目标（四个顶层 GPU 文件 +
+#: test_davidson/test_cupy_cross.py）在阶段 3 显式声明跳过（缺可选依赖 cupy），其余目标照常严格跑
+#: （真 GPU 覆盖在 abk-gpu 轨；cupy 交叉门自 25f-4 曾因未纳入而潜伏红，见 CX-C1）。
+#: test_box_quadrature_mpi.py（wave-21/W1）spawn `mpirun -n 1/2/4` 跑 C++ MPI 构建的
+#: box_quadrature_test 与带 OMP_NUM_THREADS 的 Python 子进程，故进串行组。
 subprocess_dirs=(
     tests/python/test_mpi_session
-    tests/python/test_mpi_fft.py
+    tests/python/test_box_quadrature_mpi.py
+    tests/python/test_boxes_mpi.py
+    tests/python/test_box_rank_mpi.py
+    tests/python/test_box_strategies_mpi.py
+    tests/python/test_box_kb_mpi.py
+    tests/python/test_box_hpsi_mpi.py
+    tests/python/test_box_domain_mpi.py
+    tests/python/test_box_energy_mpi.py
+    tests/python/test_box_vloc_mpi.py
+    tests/python/test_box_fft_mpi.py
+    tests/python/test_point_stencil_mpi.py
     tests/python/test_gpu_session
     tests/python/test_mcp
     tests/python/test_gpu_fft.py
     tests/python/test_gpu_hpsi.py
     tests/python/test_gpu_pwproj.py
     tests/python/test_gpu_forces_stress.py
+    tests/python/test_davidson/test_cupy_cross.py
 )
 ignore_args=()
 for target in "${subprocess_dirs[@]}"; do
@@ -298,7 +310,8 @@ case "$mode" in
             if [ "$have_cupy" -ne 1 ] && [ -f "$target" ]; then
                 case "$target" in
                     tests/python/test_gpu_fft.py | tests/python/test_gpu_hpsi.py | \
-                        tests/python/test_gpu_pwproj.py | tests/python/test_gpu_forces_stress.py)
+                        tests/python/test_gpu_pwproj.py | tests/python/test_gpu_forces_stress.py | \
+                        tests/python/test_davidson/test_cupy_cross.py)
                         echo "--- [$mode] 显式跳过 GPU-only 目标：$target（缺可选依赖 cupy；真 GPU 覆盖在 abk-gpu 轨）"
                         continue
                         ;;
@@ -316,13 +329,14 @@ case "$mode" in
             tests/python/test_bindings_package.py \
             tests/python/test_bindings_parallel.py \
             tests/python/test_bindings_pw.py \
+            tests/python/test_bindings_spectral_sum.py \
             tests/python/test_session \
             tests/python/test_mcp \
             -m "not slow and not bitwise" "$@"
         ;;
     libxc)
         pytest_run tests/python/test_scf \
-            tests/python/test_stress_spin_gga.py \
+            tests/python/test_stress_spin_gga \
             -m "not slow and not bitwise" "$@"
         ;;
     mpi)

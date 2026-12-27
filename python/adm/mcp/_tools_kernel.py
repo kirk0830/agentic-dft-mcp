@@ -1,4 +1,4 @@
-"""MCP tool 族：热点核（10 个）——求解器、FFT 对、力、解析应力。
+"""MCP tool 族：热点核（11 个）——求解器、FFT 对、力、解析应力。
 
 **薄包装纪律**（ADR-0042 D2）：入参只做"JSON → numpy/句柄"解析，数值全部由
 :class:`adm.session.Session` 的方法或 :mod:`adm.session` 的自由函数给出。本层不加公式、不做 fusion
@@ -20,6 +20,7 @@ from adm.scf.davidson import (
     DEFAULT_ENERGY_TOLERANCE,
     DEFAULT_EXPANSION_FACTOR,
     DEFAULT_MAX_ITERATIONS,
+    DEFAULT_RESIDUAL_TOLERANCE,
 )
 from adm.scf.stress_analytic import ewald_reference
 from adm.session import Session
@@ -39,7 +40,7 @@ from ._data import exact_shape
 from ._fields import spec_of_field
 from ._performance import meter_for
 from ._registry import RegistryError, make_handle
-from ._values import BAD_ARGUMENT, resolve_array
+from ._values import BAD_ARGUMENT, force_wfc_kwargs, resolve_array, resolve_channels, resolve_kweights
 from ._metadata import build_metadata, hint_entries
 from ._wiring import (
     field_meta,
@@ -91,7 +92,7 @@ _STRESS_STATE_ARRAYS = ("rho_grid", "rho_spin_grid", "vxc_spin", "grid_g_cart")
 def _stress_state_of(reference: object, session_id: str) -> dict | None:
     """``calc_stress`` 的自旋 / GGA 取数面：句柄图 → 精确的 numpy 场（形状/键不猜）。
 
-    入参形是 ``run_scf_to_convergence`` 回的 ``values.stress_state``（``buf://session/...`` 句柄
+    入参形是 ``run_to_convergence`` 回的 ``values.stress_state``（``buf://session/...`` 句柄
     或内联数组均可）：``nspin`` / ``xc`` / ``grid_shape`` 标量原样保留；``rho_grid`` /
     ``rho_spin_grid`` / ``vxc_spin`` / ``grid_g_cart`` 逐键解析；``wfc`` 与 ``occupations`` 是
     ``[ispin][ik]`` 的句柄嵌套，逐元素解析。``volume`` 不给（取 session 的驻留体积，避免与核
@@ -136,9 +137,11 @@ _NEXT: dict[str, tuple[str, ...]] = {
     "potential_grid": ("solve_warm", "hpsi", "inspect_field"),
     "grid_to_g": ("calc_energy", "inspect_field"),
     "g_to_grid": ("calc_energy", "inspect_field"),
-    "forces": ("calc_stress", "validate_forces_fd", "session_status"),
+    "forces": ("symmetrize_forces", "calc_stress", "validate_forces_fd", "session_status"),
     "calc_stress": ("validate_stress_fd", "session_status"),
     "pwproj": ("inspect_field", "session_status"),
+    "calc_density_residual_energy": ("get_davidson_conv_thr", "check_rho_e_conv"),
+    "get_davidson_conv_thr": ("eigensolve", "solve_warm"),
 }
 
 
@@ -151,18 +154,29 @@ def eigensolve(
     max_iterations: int = DEFAULT_MAX_ITERATIONS,
     expansion_factor: int = DEFAULT_EXPANSION_FACTOR,
     max_subspace: int | None = None,
+    residual_tolerance: float = DEFAULT_RESIDUAL_TOLERANCE,
+    strategy: str = "canonical",
+    kb_strategy: str = "box_uniform",
 ) -> dict:
-    """见 ``adm.session.Session.eigensolve``。"""
+    """见 ``adm.session.Session.eigensolve``（``strategy="box"`` 走 D7 盒 Davidson applier；Γ-only、``use_nlcc=False``、nspin=1 全门 / nspin=2 基本门）。
+
+    ``diagnostics`` 把 ``status``（``ok`` / ``not_converged`` 等）、逐带 ``converged_per_band``
+    与逐带真残差范数 ``residual_norms``（Hartree）交给 agent 自决下一步（续迭代/调容差/中止；
+    ADR-0083 D3 F-ORCH：server 不硬报错、不自动续停）。
+    """
     session = session_of(session_id)
     band = _band_count(session, nband)
     subspace = int(session.wave_count(int(ik))) if max_subspace is None else int(max_subspace)
-    status, converged, niter = session.eigensolve(
+    status, converged, niter, residual_norms = session.eigensolve(
         int(ik),
         band,
         float(energy_tolerance),
         int(max_iterations),
         int(expansion_factor),
         subspace,
+        residual_tolerance=float(residual_tolerance),
+        strategy=strategy,
+        kb_strategy=kb_strategy,
     )
     record = _field("eigensolve", session_id, "evals", kpoint=int(ik))
     record["diagnostics"].update(
@@ -171,6 +185,9 @@ def eigensolve(
             niter=int(niter),
             nband=band,
             converged_bands=int(np.count_nonzero(converged)),
+            converged_per_band=[bool(value) for value in np.asarray(converged).reshape(-1)],
+            residual_norms=[float(value) for value in np.asarray(residual_norms).reshape(-1)],
+            residual_tolerance=float(residual_tolerance),
             max_subspace=subspace,
         )
     )
@@ -210,8 +227,10 @@ def hpsi(
     psi: Any = None,
     result: Any = None,
     custom_contribution: dict | None = None,
+    strategy: str | None = None,
+    kb_strategy: str = "box_uniform",
 ) -> dict:
-    """见 ``adm.session.Session.hpsi``（含 wave-9/20c 自定义项两轮协议 + 20d 结构快路径）。
+    """见 ``adm.session.Session.hpsi``（含自定义项两轮协议与结构快路径；``strategy="box"`` 走自洽盒 Hψ，与自定义表达式二选一；Γ-only、``use_nlcc=False``、nspin=1 全门 / nspin=2 基本门）。
 
     表达式含 **``kind='custom'`` 代理项**（契约无 ``structure``）时本 tool 就是两轮协议的边界：
 
@@ -239,7 +258,7 @@ def hpsi(
         begin = perf_counter()
         resolved = resolve_contributions(custom_contribution, session_id, act_shape)
         resolve_ms = (perf_counter() - begin) * 1000.0
-    session.hpsi(int(ik), coefficients, explicit, custom_contribution=resolved)
+    session.hpsi(int(ik), coefficients, explicit, custom_contribution=resolved, strategy=strategy, kb_strategy=kb_strategy)
     if resolved is not None:
         meter_for(str(session_id)).round_phase2(resolve_ms, applied=True)
     record = _hpsi_record(session, session_id, int(ik), explicit)
@@ -369,9 +388,16 @@ def forces(
     occupations_by_k: Any = None,
     kweights: Any = None,
     alpha: float = 0.0,
+    strategy: str = "canonical",
+    kb_strategy: str = "box_uniform", wfc_by_channel: Any = None,
 ) -> dict:
-    """见 ``adm.session.Session.forces``。"""
+    """见 ``adm.session.Session.forces``（``strategy="box"`` 透传；``alpha`` 须显式给且与能量侧同值；Γ-only、``use_nlcc=False``、nspin=1 全门 / nspin=2 基本门）。
+
+    ``strategy="box"`` 的 ``nspin=2`` 基本门：``occupations_by_k`` 为两通道占据带按序平坦拼接，
+    ``wfc_by_channel`` 为长度 2 的逐通道占据带行块 ``[(n_occ_σ, ng)]``（句柄或内联数组）。
+    """
     session = session_of(session_id)
+    weights = resolve_kweights(kweights, session_id)
     angular = [
         np.asarray(_operand(item, session_id), dtype=np.int32).reshape(-1)
         for item in (angular_by_species or [])
@@ -381,8 +407,11 @@ def forces(
         angular,
         np.asarray(_operand(presence, session_id), dtype=np.uint8).reshape(-1),
         occupations_of(occupations_by_k),
-        np.asarray(_operand(kweights, session_id), dtype=np.float64).reshape(-1),
+        weights,
         float(alpha),
+        strategy=strategy,
+        kb_strategy=kb_strategy,
+        **force_wfc_kwargs(session_id, wfc_by_channel),
     )
     return tool_meta(
         "forces",
@@ -393,7 +422,14 @@ def forces(
         symbol="F",
         units="Hartree/Bohr",
         values={"forces": np.asarray(values, dtype=np.float64)},
-        diagnostics=status_block(status, shape=list(np.asarray(values).shape)),
+        diagnostics=status_block(
+            status,
+            shape=list(np.asarray(values).shape),
+            force_projection_note=(
+                "ir-k 路力产出后 symmetrize_forces（力投影）必需——否则理想位假力"
+                "（k 求和协变性缺失）；kernel 不自动投影，agent 据 affordance 手动调度"
+            ),
+        ),
         actions=_NEXT["forces"],
     )
 
@@ -413,14 +449,21 @@ def calc_stress(
     rho_core_grid: Any = None,
     species_index: Any = None,
     stress_state: Any = None,
+    strategy: str = "canonical",
+    kb_strategy: str = "box_uniform",
 ) -> dict:
-    """见 ``adm.session.calc_stress``。"""
+    """见 ``adm.session.calc_stress``（``strategy="box"`` 透传；box 时 ``energies`` 应取 ``calc_energy(strategy="box", ...)`` 的同口径分量，``ewald``/``alpha`` 与能量侧一致；Γ-only、``use_nlcc=False``、nspin=1 全门 / nspin=2 基本门）。"""
     session = session_of(session_id)
+    weights = resolve_kweights(kweights, session_id)
     species = _species_artifact(pseudopotential)
     points = np.asarray(_operand(positions, session_id), dtype=np.float64).reshape(-1, 3)
     ions = np.asarray(_operand(charges, session_id), dtype=np.float64).reshape(-1)
     state = _stress_state_of(stress_state, session_id)
-    channel_occupations = occupations_of(occupations)
+    channel_occupations = (
+        resolve_channels(occupations, session_id)
+        if state is not None and int(state["nspin"]) == 2
+        else occupations_of(occupations)
+    )
     if state is not None and state.get("occupations") is not None:
         channels = state.pop("occupations")
         channel_occupations = (
@@ -450,16 +493,21 @@ def calc_stress(
         stress_of(
             session,
             channel_occupations,
-            np.asarray(_operand(kweights, session_id), dtype=np.float64).reshape(-1),
+            weights,
             {str(key): float(value) for key, value in (energies or {}).items()},
             angular_by_species,
             ewald=ewald,
             use_nlcc=bool(use_nlcc),
             stress_state=state,
+            strategy=strategy,
+            kb_strategy=kb_strategy,
         ),
         dtype=np.float64,
     )
-    diagnostics = {"alpha": float(session.stress_alpha), "use_nlcc": bool(use_nlcc)}
+    diagnostics = {
+        "alpha": float(session.stress_alpha),
+        "use_nlcc": bool(use_nlcc),
+    }
     if state is not None:
         diagnostics.update({"nspin": int(state["nspin"]), "xc": str(state["xc"])})
     return tool_meta(

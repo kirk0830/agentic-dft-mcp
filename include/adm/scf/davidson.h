@@ -16,11 +16,15 @@
 // 归一化、不做 S-正交**，保留 `scc`，每轮解广义本征 `hcc·c = ε·scc·c`（NCPP 下 scc ≈ I 仍走
 // 广义路径，USPP 的 S ≠ I 不改架构）。
 //
-// 迭代 9 步（与 Python 参考逐句对应；数学钉死）：起始 Hψ → RR → 逐带 |Δε| 收敛 → 残差
+// 迭代 9 步（与 Python 参考逐句对应；数学钉死）：起始 Hψ → RR → 残差
 // `r = hpsi_Ritz − ε·spsi_Ritz`（**由缓存的 Ritz 旋转结果得，绝不重调 apply_h**，决策 4）→
-// Teter 预条件 `r ← r/P(x)` → Euclidean 归一（**全局 ‖r‖**：本地平方和 → allreduce → 全局范数，
-// G 按 T003 分布在各 rank）→ 只对新方向调 apply_h → 子空间触顶则塌缩回 nband 行（缓存复用）→
-// 回到 RR。扩增**按未收敛带数增量**（非固定加倍，决策 4）。
+// 逐带**残差双门**收敛 `‖r‖ < residual_tolerance` 且 `|Δε| < energy_tolerance`（ADR-0083
+// D1/D13：|Δε| 门自第二轮起；**首轮只接受残差 ~0** `‖r‖ < FIRST_ROUND_EXACT_NORM`＝精确本征基，
+// 不是 `< residual_tolerance`；‖r‖ 全局范数走 allreduce）→ Teter 预条件
+// `r ← r/P(x)` → Euclidean 归一（**全局 ‖r‖**：本地平方和 → allreduce → 全局范数，G 按 T003
+// 分布在各 rank）→ 只对新方向调 apply_h → 子空间触顶则塌缩回 nband 行（缓存复用）→ 回到 RR。
+// 扩增**按未收敛带数增量**（非固定加倍，决策 4）。达 max_iterations 仍有带未收敛 ⇒ 返回
+// `NOT_CONVERGED` 并如实给出逐带收敛位与残差范数（ADR-0083 D3）。
 //
 // ── 接口先行裁决（ADR-0020 阶段 2，逐条给理由）──────────────────────────
 //
@@ -54,13 +58,18 @@
 // 组装随即自相矛盾。归约在预条件之后（预条件逐元、无通信），故只归约一次、一次 nband 个数。
 //
 // **(e) 状态码 = 本层自有枚举**（`DavidsonStatus`），RR 的错误**逐条映射、不折叠**（"没实现"
-// 与"算错"必须可区分）；自有 `BAD_PARAM`（参数非法）与 `RANK_DEFICIENT`（扩增方向范数
-// < 1e-12，决策 6 护栏：不静默给错误物理）。出错时输出内容未定义、但不写零桩假装成功；
-// `converged` **如实**反映末轮（达 max_iterations 未收敛时如实为 false）。
+// 与"算错"必须可区分）；自有 `BAD_PARAM`（参数非法）、`RANK_DEFICIENT`（扩增方向范数
+// < 1e-12，决策 6 护栏：不静默给错误物理）与 `NOT_CONVERGED`（达 max_iterations 仍有带未收敛，
+// ADR-0083 D3：如实暴露、不是致命错误；输出仍是末轮最佳估计）。出错时输出内容未定义、但不写
+// 零桩假装成功；`converged` **如实**反映末轮。
 //
-// **(f) 收敛判据只有逐带 `|Δε| < energy_tolerance`**（无残差范数判据，决策 4）。`evals` 由 RR
-// 给出且已跨 rank 一致（hcc/scc 归约后各 rank 串行对角化），故 Δε 各 rank 相同，逐带掩码**无需
-// 通信**。
+// **(f) 收敛判据 = 逐带残差双门**（ADR-0083 D1/D13，修订 ADR-0023 决策 4）：逐带收敛 iff
+// `‖(H−εS)ψ_Ritz‖ < residual_tolerance` **且** `|Δε| < energy_tolerance`；**首轮只接受残差 ~0**
+// （`‖r‖ < FIRST_ROUND_EXACT_NORM`，精确本征基猜测残差 ~0 ⇒ 首轮收敛；warm-start 猜残差 ~8e-6
+// **不**首轮收敛，进迭代后精度由 |Δε| 门自第二轮驱动；`residual_tolerance` 是抓粗差假收敛的安全网
+// 而非精度门），|Δε| 门自第二轮起（首轮无 prev 视为过）。真残差由缓存
+// Ritz 旋转结果得（零额外 apply_h，决策 4），其**全局**范数每轮走一次 `allreduce`（≤ nband 个
+// double，scratch 现成）；`evals` 由 RR 给出且已跨 rank 一致，故 Δε 各 rank 相同、无需通信。
 //
 // 单位（RULES §5 原子单位）：`kinetic` = |G+k|²/2 **Hartree**（Teter 用；**不是** Ry 的
 // |G+k|²）；`evals` Hartree 升序；psi/hpsi 无量纲。
@@ -70,14 +79,22 @@
 
 namespace adm {
 
-//: 逐带收敛阈值默认值（Hartree）：|Δε| < energy_tolerance。
+//: 逐带能量变化阈值默认值（Hartree）：|Δε| < energy_tolerance（自第二轮起）。
 inline constexpr double DEFAULT_ENERGY_TOLERANCE = 1e-10;
+//: 逐带真残差范数阈值默认值（Hartree）：‖(H−εS)ψ_Ritz‖ < residual_tolerance（ADR-0083
+//: D1/D10 = 可达档 1e-5：冻结非正交变体在近简并体系的残差停滞地板 ~2e-6，1e-6 低于地板；
+//: 与 Python 参考 `adm.scf.davidson.DEFAULT_RESIDUAL_TOLERANCE` 逐字同值）。
+inline constexpr double DEFAULT_RESIDUAL_TOLERANCE = 1e-5;
 //: 迭代上限默认值（防不收敛时静默转圈）。
 inline constexpr std::size_t DEFAULT_MAX_ITERATIONS = 100;
 //: 子空间上限倍数默认值：nbase_x = expansion_factor·nband（ndim=2，ADR-0023 决策 4）。
 inline constexpr std::size_t DEFAULT_EXPANSION_FACTOR = 2;
 //: 扩增方向的 Euclidean 范数下限：低于它说明残差已线性相关于子空间（秩亏，决策 6 护栏）。
 inline constexpr double RANK_DEFICIENT_NORM = 1e-12;
+//: 首轮判收敛的残差档（Hartree，ADR-0083 D13）：首轮只接受**残差 ~0**（精确本征基猜测）判收敛，
+//: 与 `RANK_DEFICIENT_NORM` 同档；**不是** `DEFAULT_RESIDUAL_TOLERANCE`（后者是抓粗差假收敛的
+//: 安全网、非精度门，且 |Δε| 门自第二轮驱动精度）。
+inline constexpr double FIRST_ROUND_EXACT_NORM = RANK_DEFICIENT_NORM;
 
 // apply_h / apply_s 的调用形态（裁决 a）：`applied` 是调用方给的预分配输出句柄。
 // 空 `std::function` 表示"没有这个算符"（`apply_s` 空 = S = I，Python 的 `apply_s=None`）。
@@ -101,6 +118,9 @@ enum class DavidsonStatus {
     NOT_POSITIVE_DEFINITE = 5,
     //: 传播 3/13 的同名状态：LAPACK 迭代未收敛或报告非法参数（属内核 bug）。
     SOLVER_FAILED = 6,
+    //: 达 max_iterations 仍有带未收敛（ADR-0083 D3）：如实暴露、不是致命错误；`evals`/
+    //: `psi_rotated`/`hpsi_rotated` 是末轮最佳估计，`converged` 与 `residual_norms` 如实。
+    NOT_CONVERGED = 7,
 };
 
 // 子空间尺度工作区所需长度（**复数元素个数**，`std::complex<double>`）：布局是实现细节，
@@ -131,8 +151,10 @@ DavidsonStatus teter_preconditioner(std::span<const double> kinetic,
 //   nband            目标能带数，`≥ 1`。（全局 `ng < nband` 的护栏归调用方：分布下本层只见
 //                    ng_local，判不出全局球大小；全局上限用 `max_subspace`。）
 //   kinetic          (ng_local,) 本 rank 球内 |G+k|²/2（Hartree，Teter 用）。
-//   energy_tolerance 逐带收敛阈值（Hartree），`> 0`。
-//   max_iterations   迭代上限，`≥ 1`；达到即返回当前最佳估计。
+//   energy_tolerance 逐带能量变化阈值（Hartree），`> 0`；|Δε| 门自第二轮起。
+//   residual_tolerance 逐带真残差范数阈值（Hartree），`> 0`；残差门自第二轮起（首轮只接受残差 ~0，
+//                     见 `FIRST_ROUND_EXACT_NORM`；ADR-0083 D1/D10/D13）。
+//   max_iterations   迭代上限，`≥ 1`；达到即返回当前最佳估计（未全收敛 ⇒ NOT_CONVERGED）。
 //   expansion_factor 子空间上限倍数（`nbase_x = expansion_factor·nband`），`≥ 2`（重启后仍
 //                    要留出追加 nband 个新方向的空间）。
 //   max_subspace     可选护栏 `nG_total`（全 PW 空间维）；`nbase_x ≥ max_subspace` 报
@@ -152,8 +174,12 @@ DavidsonStatus teter_preconditioner(std::span<const double> kinetic,
 //   psi_rotated      (nband, ng_local) 末轮 RR 的 Ritz 矢量（RR 直接写它，零拷贝）。
 //   hpsi_rotated     (nband, ng_local) 同一旋转下的 Hψ（缓存，下游残差/力直接用）。
 //   evals            (nband,) 升序本征值（Hartree）。
-//   converged        (nband,) 逐带 `|Δε| < energy_tolerance`（末轮如实值）。
+//   converged        (nband,) 逐带双门收敛（末轮如实值；首轮只接受残差 ~0；ADR-0083 D1/D13）。
+//   residual_norms   (nband,) 末轮逐带真残差范数（全局 ‖(H−εS)ψ_Ritz‖，诊断用；ADR-0083 D3/D5）。
 //   niter            实际迭代轮数（`1 ≤ niter ≤ max_iterations`）。
+//
+// 返回状态：`OK` = 全部带收敛；`NOT_CONVERGED` = 达 max_iterations 仍有带未收敛（输出仍是末轮
+// 最佳估计，`converged`/`residual_norms` 如实）；其余非 OK = 失败（输出内容未定义）。
 //
 // 集合语义（ADR-0027 禁则 6）：`cd` 域内所有 rank 必须一起调用；`nband`/`psi_init` 行数/
 // 参数必须一致；`ng_local` 各 rank 可以不同（这正是分布的意义），甚至可以为 0（该 rank 无
@@ -161,11 +187,13 @@ DavidsonStatus teter_preconditioner(std::span<const double> kinetic,
 DavidsonStatus davidson(const CommunicationDomain& cd, const DavidsonApplier& apply_h,
                         const DavidsonApplier& apply_s, const DenseMatrix& psi_init,
                         std::size_t nband, std::span<const double> kinetic, double energy_tolerance,
-                        std::size_t max_iterations, std::size_t expansion_factor,
-                        std::size_t max_subspace, DenseMatrix& psi, DenseMatrix& hpsi,
-                        DenseMatrix& spsi, DenseMatrix& correction, DenseMatrix& psi_rotated,
-                        DenseMatrix& hpsi_rotated, DenseMatrix& spsi_rotated,
-                        std::span<double> evals, std::span<bool> converged, std::size_t& niter,
-                        std::span<std::complex<double>> subspace_work, std::span<double> real_work);
+                        double residual_tolerance, std::size_t max_iterations,
+                        std::size_t expansion_factor, std::size_t max_subspace, DenseMatrix& psi,
+                        DenseMatrix& hpsi, DenseMatrix& spsi, DenseMatrix& correction,
+                        DenseMatrix& psi_rotated, DenseMatrix& hpsi_rotated,
+                        DenseMatrix& spsi_rotated, std::span<double> evals,
+                        std::span<bool> converged, std::span<double> residual_norms,
+                        std::size_t& niter, std::span<std::complex<double>> subspace_work,
+                        std::span<double> real_work);
 
 } // namespace adm

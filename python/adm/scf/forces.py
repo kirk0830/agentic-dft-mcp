@@ -514,7 +514,7 @@ def calc_forces(
 ) -> np.ndarray:
     """四项 Hellmann-Feynman 力之和（Hartree / Bohr），``(natom, 3)``。
 
-    ``run_scf`` 的注入点（签名即契约，ADR-0017 step3）：替换本函数即可接入别的位置导数方案
+    ``run`` 的注入点（签名即契约，ADR-0017 step3）：替换本函数即可接入别的位置导数方案
     （例如把某一项换成学习型模型），只要返回同一形状/单位的数组。
 
     Args

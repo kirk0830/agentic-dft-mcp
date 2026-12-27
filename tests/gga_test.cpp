@@ -22,7 +22,7 @@
 
 // BL-gga-02 的四道门（对应 Python `adm.scf.potential.calc_exc_vxc_gga_libxc`）：
 //   1. 谱算子解析锚点：∇ρ / ∇·A 对本网格上精确的三角场（常系数）逐点吻合；
-//   2. 同源 elementwise：`calc_exc_vxc_gga` 对 Python ctypes libxc（同一 libxc.so.9 5.2.3）
+//   2. 同源 elementwise：`calc_exc_vxc_gga` 对 Python ctypes libxc（同一 libxc.so.15 7.2.1）
 //      生成的 exc/vrho/vsigma golden（逐点求值，只允许末位差）；
 //   3. 端到端同源：∇ρ → σ → libxc → 通量 → 散度 → 组装 整条管线对 Python
 //      `calc_exc_vxc_gga_libxc` 的 exc/vxc golden（FFTW vs pocketfft，1e-12）；
@@ -40,8 +40,9 @@ using Complex = std::complex<double>;
 constexpr double PIPELINE_TOL = 1e-12;
 //: 逐格点 elementwise 内核判据（同一 libxc 输入，逐点求值）。判据形态是 house norm
 //: ``max|Δ|/max(1, max|expect|)``。**跨构建账（ADR-0050 A1.2 / ADR-0051 D5）**：C++ 侧 libxc 是
-//: conda 源码构建、Python 侧 golden 由另一份构建生成 ⇒「同一 libxc.so.9 ⇒ 逐位相同（1e-15）」
-//: 的前提已失效。本机实测逐位相同（rel = 0）；GGA 的 PBE 相关项含 σ/ρ 的有理+对数链与密度
+//: 源码构建、Python 侧 golden 由另一份构建生成 ⇒「同一 libxc.so.15 ⇒ 逐位相同（1e-15）」的
+//: 前提对跨构建不成立。本机两端同一个 7.2.1 二进制实测逐位相同（rel = 0）；GGA 的 PBE 相关项
+//: 含 σ/ρ 的有理+对数链与密度
 //: 导数对消，跨构建预算按 ~数十 ulp 的放大算 ⇒ 取 1e-12（≈4500 ulp），仍比漏项/错系数的
 //: O(1e-2..1e0) 偏离小 10 个数量级以上。**两档同值**：跨构建不是归约序，不走 select_tol 分档。
 constexpr double ELEMENTWISE_TOL = 1e-12;
@@ -92,6 +93,12 @@ adm::FftGridRankPartition make_partition(const Layout& layout, const adm::Commun
     return adm::build_fft_partition_balanced(layout.stick_len, layout.ngrid_z,
                                              static_cast<std::size_t>(cd.size()),
                                              static_cast<std::size_t>(cd.rank()));
+}
+
+//: ADR-0079 D3：C++ 校验函数收 caller-owned owner 计数工作区（测试侧临时分配）。
+bool partition_valid(const adm::FftGridRankPartition& part) {
+    std::vector<std::size_t> ns_counted(part.nrank, 0U);
+    return adm::is_fft_partition_valid(part, ns_counted);
 }
 
 // 本地系数行序 = 本 rank 持棒顺序（stick 内 iplane 连续），与 fft_grid_to_g 的 G 行同口径。
@@ -145,7 +152,9 @@ struct Workspace {
           stick_work(part.ns_local * layout.ngrid_z),
           send_buf(std::max(part.ns_total * part.nplane_local, part.ns_local * layout.ngrid_z)),
           recv_buf(std::max(part.ns_total * part.nplane_local, part.ns_local * layout.ngrid_z)),
-          plans(adm::FFT_PLAN_COUNT) {
+          // ADR-0079 D3：校验工作区 caller-owned、setup 定尺复用（测试侧本地持有）。
+          validate_taken(plane_size(layout), 0), validate_locals(part.ns_local, 0U),
+          validate_counts(part.nrank, 0U), plans(adm::FFT_PLAN_COUNT) {
         adm::make_fft_plans(layout.ngrid_x, layout.ngrid_y, layout.ngrid_z, part.nplane_local,
                             part.ns_local, slab_work, stick_work, plans);
     }
@@ -161,6 +170,9 @@ struct Workspace {
     adm::Buffer<Complex> stick_work;
     adm::Buffer<Complex> send_buf;
     adm::Buffer<Complex> recv_buf;
+    std::vector<char> validate_taken;
+    std::vector<std::size_t> validate_locals;
+    std::vector<std::size_t> validate_counts;
     adm::Buffer<fftw_plan> plans;
 };
 
@@ -273,7 +285,7 @@ void call_gradient(const adm::CommunicationDomain& cd, const adm::FftGridRankPar
         g_cart, rho_slab, span_of(fields.gradient_x), span_of(fields.gradient_y),
         span_of(fields.gradient_z), span_of(fields.rho_g), span_of(fields.component_g),
         span_of(fields.grid_scratch), work.slab_work, work.stick_work, work.send_buf, work.recv_buf,
-        work.plans);
+        work.plans, work.validate_taken, work.validate_locals, work.validate_counts);
 }
 
 void evaluate_pipeline(const adm::CommunicationDomain& cd, const adm::FftGridRankPartition& part,
@@ -294,7 +306,8 @@ void evaluate_pipeline(const adm::CommunicationDomain& cd, const adm::FftGridRan
         g_cart, const_span_of(fields.flux_x), const_span_of(fields.flux_y),
         const_span_of(fields.flux_z), span_of(fields.divergence), span_of(fields.rho_g),
         span_of(fields.component_g), span_of(fields.grid_scratch), work.slab_work, work.stick_work,
-        work.send_buf, work.recv_buf, work.plans);
+        work.send_buf, work.recv_buf, work.plans, work.validate_taken, work.validate_locals,
+        work.validate_counts);
     adm::calc_vxc_gga(rho_slab, const_span_of(fields.rho_derivative),
                       const_span_of(fields.divergence), span_of(fields.vxc));
 }
@@ -399,7 +412,7 @@ void check_pipeline_golden(const char* name, const adm::CommunicationDomain& cd)
 
     const Layout layout = make_full_layout(golden.ngrid_x, golden.ngrid_y, golden.ngrid_z);
     const adm::FftGridRankPartition part = make_partition(layout, cd);
-    ASSERT_TRUE(adm::is_fft_partition_valid(part));
+    ASSERT_TRUE(partition_valid(part));
     ASSERT_EQ(layout.ngrid_x * layout.ngrid_y * layout.ngrid_z, golden.npt);
 
     const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
@@ -432,7 +445,7 @@ TEST(GgaTest, GradientMatchesAnalyticCosine) {
     const adm::CommunicationDomain cd;
     const Layout layout = make_full_layout(5, 5, 5);
     const adm::FftGridRankPartition part = make_partition(layout, cd);
-    ASSERT_TRUE(adm::is_fft_partition_valid(part));
+    ASSERT_TRUE(partition_valid(part));
     const adm::PlanewaveParallelMapping map = make_mapping(layout, part);
     const std::vector<double> reciprocal{1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
     const std::vector<double> g_cart = make_g_cart(layout, map, reciprocal);
@@ -486,7 +499,8 @@ TEST(GgaTest, DivergenceMatchesAnalyticField) {
             g_cart, const_span_of(target.flux_x), const_span_of(target.flux_y),
             const_span_of(target.flux_z), span_of(target.divergence), span_of(target.rho_g),
             span_of(target.component_g), span_of(target.grid_scratch), work.slab_work,
-            work.stick_work, work.send_buf, work.recv_buf, work.plans);
+            work.stick_work, work.send_buf, work.recv_buf, work.plans, work.validate_taken,
+            work.validate_locals, work.validate_counts);
     };
     fields.rho_g.assign(map.nk * map.ngmax, Complex(0.0, 0.0));
     fields.component_g.assign(map.nk * map.ngmax, Complex(0.0, 0.0));
@@ -514,7 +528,7 @@ TEST(GgaTest, DivergenceMatchesAnalyticField) {
     EXPECT_LE(largest_constant, ANALYTIC_TOL) << "常数场的散度应消失，实测 " << largest_constant;
 }
 
-// --- 门 2：elementwise 同源（C++ libxc ↔ Python ctypes libxc，同一 libxc.so.9）----------
+// --- 门 2：elementwise 同源（C++ libxc ↔ Python ctypes libxc，同一 libxc.so.15）----------
 TEST(GgaTest, ElementwiseKernelMatchesPythonGolden) {
     Golden golden;
     const std::string path = golden_path("pbe_elementwise");

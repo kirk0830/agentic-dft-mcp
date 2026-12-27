@@ -27,8 +27,8 @@ from adm.scf.potential import (
     calc_vloc,
 )
 from adm.scf.radial_resample import calc_radial_resample
-from adm.scf.run_scf._potential import _calc_xc_grids
-from adm.scf.run_scf._setup import _is_gga, _resolve_calc_exc_vxc
+from adm.scf.driver._potential import _calc_xc_grids
+from adm.scf.driver._setup import _is_gga, _resolve_calc_exc_vxc
 
 from ._atomic_radial_mapping import AtomicRadialFlattenedMapping
 from ._guard import require_pwproj_a_route, set_pwproj_table_source
@@ -226,7 +226,7 @@ def _fill_form_factors(
     """逐物种**单原子**形状因子与 NLCC 芯形状因子，按 density G 布局行序写入。
 
     两者都用**单位**结构因子求值（``S_κ`` 留给 :func:`calc_vh_vloc_vxc` 逐物种乘上），
-    与 ``run_scf`` 的 ``Σ_κ calc_vloc(S_κ, …)`` 是同一物理量的两项分解。
+    与 ``run`` 的 ``Σ_κ calc_vloc(S_κ, …)`` 是同一物理量的两项分解。
     """
     npt = int(g_cart.shape[0])
     unit_factor = np.ones(npt, dtype=np.complex128)
@@ -424,6 +424,52 @@ def _pwproj_channel_tables(
     return [item[2] for item in sampled], node_r, node_w
 
 
+def _pwproj_slot_matches(
+    session: Session,
+    natom: int,
+    angular: Sequence[NDArray[np.int32]],
+    indices: Sequence[NDArray[np.int32]],
+    radial_payloads: Sequence[NDArray[np.float64]],
+    grid_radius: Sequence[NDArray[np.float64]],
+    grid_weights: Sequence[NDArray[np.float64]],
+) -> bool:
+    """驻留 pwproj F 组是否**逐位等于**本次要写的（布局 + 径向三表内容）——同值跳过判据。
+
+    wave-23/C2（F3a）：``init_pwproj_tables`` 是每离子步链（``init_gplusk_ekin_kb`` →
+    ``init_pwproj_tables``）唯一调用点；本判据把「同值重入」变成零 C++ 调用（不重分配、
+    不作废下游 S1/S2/vloc_lr/耦合），从而不因 positions 变化连带摧毁与 positions 无关的表。
+
+    **真实输入全集**（任一不符 / 未就绪 ⇒ ``False``，走完整 ``allocate_pwproj`` + 推送路径）：
+    ``natom``（列块长）、逐物种通道元数据 ``(l, ζ)``、径向网格点数、径向三表内容
+    （``r·f`` 通道串联 / 网格 ``r`` / 权重 ``w``）。读回的都是 O(nspecies·nmesh) 小表
+    （threads 零拷贝视图 / mpi replicated 快照），比全量备料+级联作废便宜得多。
+    """
+    if not bool(getattr(session, "pwproj_ready", False)):
+        return False
+    try:
+        if int(session.pwproj_natom) != int(natom) or int(session.pwproj_nspecies) != len(angular):
+            return False
+        for kappa in range(len(angular)):
+            slots = (
+                session.pwproj_angular_momenta(kappa),
+                session.pwproj_radial_indices(kappa),
+                session.pwproj_radial(kappa),
+                session.pwproj_grid_radius(kappa),
+                session.pwproj_grid_weights(kappa),
+            )
+            wanted = (
+                angular[kappa], indices[kappa], radial_payloads[kappa],
+                grid_radius[kappa], grid_weights[kappa],
+            )
+            for current, expected in zip(slots, wanted, strict=True):
+                target = np.asarray(expected)
+                if not np.array_equal(np.asarray(current, dtype=target.dtype), target):
+                    return False
+    except (IndexError, KeyError, NotImplementedError, RuntimeError, ValueError):
+        return False
+    return True
+
+
 def init_pwproj_tables(
     session: Session,
     species_bag: Sequence[dict],
@@ -445,6 +491,11 @@ def init_pwproj_tables(
     - **表来源状态**（resample 门，裁决④ pin A 路线）：``resample_q_max is None`` ⇒ A 路线；
       否则 ⇒ ``resampled``。threads 的 kb_from_pwproj/forces/stress 消费入口在 ``resampled``
       态明确拒绝，须回 A 路线重建表。
+
+    **同值跳过（wave-23/C2，F3a）**：若驻留 F 组已**逐位等于**本次要写的（布局 + 径向三表
+    内容，见 :func:`_pwproj_slot_matches`），本函数**不调** ``allocate_pwproj``、不推送，
+    只刷新 session 层 mapping 与表来源状态 ⇒ 不重分配、不作废下游（S1/S2/vloc_lr/耦合）。
+    每离子步链（``init_gplusk_ekin_kb``）里 positions 变化不再连带摧毁与 positions 无关的表。
 
     前置：``setup`` + ``allocate_kb``（``g_shifted`` 由 ``init_gplusk_ekin_kb`` 填）
     + ``allocate_forces``（positions 由 ``set_positions_charges`` 填）。时间尺度：每 setup 一次。
@@ -469,11 +520,17 @@ def init_pwproj_tables(
         indices.append(np.asarray(zeta, dtype=np.int32))
         radial_sizes.append(int(channel_r.size))
         tables.append((channel_radials, channel_r, channel_w))
-    session.allocate_pwproj(natom, angular, indices, radial_sizes)
-    for kappa, (radials, grid_r, grid_w) in enumerate(tables):
-        session.push_pwproj_radial(kappa, np.concatenate(radials))
-        session.push_pwproj_grid_radius(kappa, grid_r)
-        session.push_pwproj_grid_weights(kappa, grid_w)
+    radial_payloads = [np.concatenate(radials) for radials, _, _ in tables]
+    same_slot = _pwproj_slot_matches(
+        session, natom, angular, indices, radial_payloads,
+        [grid_r for _, grid_r, _ in tables], [grid_w for _, _, grid_w in tables],
+    )
+    if not same_slot:
+        session.allocate_pwproj(natom, angular, indices, radial_sizes)
+        for kappa, (radials, grid_r, grid_w) in enumerate(tables):
+            session.push_pwproj_radial(kappa, radial_payloads[kappa])
+            session.push_pwproj_grid_radius(kappa, grid_r)
+            session.push_pwproj_grid_weights(kappa, grid_w)
     remember_mapping(session, mapping)
     set_pwproj_table_source(session, resampled=resample_q_max is not None)
 
@@ -527,18 +584,29 @@ def calc_vh_vloc_vxc(
     返回值交给调用方持有的缓冲（与 ``Session.vxc_grid`` 的单槽契约一致）。
 
     NLCC 口径：XC 的输入是 ``ρ_val + ρ_core/nspin``（芯只进 XC、不进 Hartree、不进混合与收敛判据，
-    与 ``run_scf._potential._calc_xc_grids`` 同一口径）；``rho_core_grid`` 为 ``None`` 即无芯。
+    与 ``driver._potential._calc_xc_grids`` 同一口径）；``rho_core_grid`` 为 ``None`` 即无芯。
     ``vloc_g`` 用 :func:`init_kbproj_vloc_core_tables` 摊好的逐物种形状因子乘各自 ``S_κ``
     （故须先调它一次）。``xc`` 决定 XC 注入点（``lda_pz`` → LDA 核、``pbe`` → GGA 核），与
-    ``nspin`` 一起由 ``run_scf._setup._resolve_calc_exc_vxc`` 解析（只读复用，禁另起炉灶）。
+    ``nspin`` 一起由 ``driver._setup._resolve_calc_exc_vxc`` 解析（只读复用，禁另起炉灶）。
 
     **每迭代重算**（不是一次性初始化）：密度每代变，三势随之变。三势**不**在这里合并成总势：
     ``Session.potential_grid()`` 是独立原语，由编排层组合（禁 fusion，F-RHO）。
     前置：``allocate_potential`` / ``allocate_rho`` + ``init_kbproj_vloc_core_tables`` 已跑过。
 
+    **GPU 轨 device 支（wave-25/G6b＋wave-26/N1＋wave-36/N3b，ADR-0078 D1/D4/D10；ADR-0082 D4）**：
+    ``track=="gpu"`` 且 ``xc ∈ {"lda_pz", "pbe"}`` 且密度形状为 ``(npt,)``（``nspin=1``）或
+    ``(npt, 2)``（共线自旋）时，
+    :func:`adm.session._gpu.potential_act.calc_vh_vloc_vxc_device`
+    在 device 上就地装配三势并直写驻留槽（``rho_g`` 直取、``vh_g``/``vloc_g``/``vxc_grid`` 免
+    host 装配与 H2D ``push_*``，无 device→host 快照）；``nspin=2`` 的 XC 走自旋分辨 device 核
+    （``lda_pz``：:func:`adm.scf.potential_gpu.calc_lda_pz_spin`；``pbe``：device 谱梯度/散度＋
+    libxc device 求值的 :func:`adm.scf.potential_gga_gpu.calc_exc_vxc_gga_spin`），Hartree/局域
+    仍只消费总密度（ADR-0008）。其余组合（``(npt, 1)`` 2-D 密度等）走下方既有 host 路径（数值
+    零改，threads/mpi 路径完全不变）。
+
     Returns
         ``(rho_total_grid, exc_grid, vxc_grid)``：XC 输入密度 ``ρ_val + ρ_core/nspin``（与
-        ``run_scf`` 的能量侧同一口径）、每粒子 ``ε_xc``（``(npt,)``）、XC 势（输入同形：``(npt,)``
+        ``run`` 的能量侧同一口径）、每粒子 ``ε_xc``（``(npt,)``）、XC 势（输入同形：``(npt,)``
         或 ``(npt, nspin)``）。三者都是 caller-owned numpy，不驻留。
     """
     g_rows = density_g_rows(session)
@@ -548,8 +616,18 @@ def calc_vh_vloc_vxc(
     grid_shape = (int(session.ngrid_x), int(session.ngrid_y), int(session.ngrid_z))
     density, nspin = _check_density_channels(rho_val_grid, npt)
     total_density = density if density.ndim == 1 else density.sum(axis=-1)
-    session.push_rho_complex(gather_rows(total_density, real_rows))
+    session.push_rho_complex(scatter_rows(total_density, real_rows, npt))
     session.grid_to_g(None, None)
+    track = str(getattr(getattr(session, "_impl", session), "backend", ""))
+    if track == "gpu" and str(xc) in ("lda_pz", "pbe") and (
+        (nspin == 1 and density.ndim == 1) or (nspin == 2 and density.ndim == 2)
+    ):
+        from ._gpu.potential_act import calc_vh_vloc_vxc_device  # noqa: PLC0415
+
+        return calc_vh_vloc_vxc_device(
+            session, species_bag, species_index, positions, density,
+            rho_core_grid, spin_index, str(xc),
+        )
     rho_g = scatter_rows(np.asarray(session.rho_g()), g_rows, npt)
     g2 = np.einsum("ij,ij->i", g_cart, g_cart)
     session.push_vh_g(gather_rows(calc_vhartree(rho_g, g2), g_rows))
@@ -570,8 +648,8 @@ def calc_vh_vloc_vxc(
         if nspin == 1
         else np.asarray(vxc_grid, dtype=np.float64)[:, int(spin_index or 0)]
     )
-    session.push_vxc_grid(gather_rows(channel, real_rows))
-    _record_vxc_meta(session, nspin, spin_index)
+    session.push_vxc_grid(scatter_rows(channel, real_rows, npt))
+    _record_vxc_meta(session, nspin, spin_index, rho_core_grid=rho_core_grid, xc=str(xc))
     return rho_total_grid, np.asarray(exc_grid, dtype=np.float64), np.asarray(vxc_grid)
 
 
@@ -648,7 +726,7 @@ def init_rho_from_atomic(
     （superposition of atomic densities），不是自洽密度。
 
     芯密度只参与 XC（不进 Hartree、混合与收敛判据），驻留视图没有它的槽位，故由调用方持有
-    caller-owned 缓冲（与 ``run_scf`` 的 ``rho_core_grid`` 同一角色，实空间 C-order ``(npt,)``）。
+    caller-owned 缓冲（与 ``run`` 的 ``rho_core_grid`` 同一角色，实空间 C-order ``(npt,)``）。
     前置：``allocate_rho``；调用后仍须逐 k 调 ``init_wfc`` 播种波函数。
     """
     g_cart = _g_cart_grid(session)
@@ -658,7 +736,11 @@ def init_rho_from_atomic(
         rho_core_grid is not None,
     )
     session.push_rho_grid(
-        gather_rows(np.real(fft_g_to_grid(rho_g, grid_shape)), density_rows(session))
+        scatter_rows(
+            np.real(fft_g_to_grid(rho_g, grid_shape)),
+            density_rows(session),
+            mesh_point_count(session),
+        )
     )
     if rho_core_grid is not None:
         rho_core_grid[:] = np.real(fft_g_to_grid(core_g, grid_shape))
@@ -690,7 +772,7 @@ def fill_forces_staging(
 
     **内部组合入口，不上 MCP tool 面**（ADR-0042 D2：agent 分调 ``set_positions_charges`` +
     ``init_kbproj_vloc_core_tables`` 两步，语义与结果相同）。逐原子电荷 ``Z_κ(a)`` 由物种价电子数按
-    ``species_index`` 取（ADR-0033 决策8，与 ``run_scf._setup._setup_ewald`` 同一口径）；
+    ``species_index`` 取（ADR-0033 决策8，与 ``driver._setup._setup_ewald`` 同一口径）；
     ``presence``/``angular``/``occupations_by_k`` 等整数元数据是 ``Session.forces`` 的 caller-owned
     入参，不由本原语填。
     """

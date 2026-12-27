@@ -74,6 +74,7 @@ class _ExpressionOnly(ExpressionOps):
 
     def __init__(self) -> None:
         self._expression = OperatorExpression()
+        self.backend = "threads"
         self._expression_pending: dict[str, object] | None = None
         self.closed = False
         self.eigensolve_ready = False
@@ -120,7 +121,9 @@ def test_custom_item_appears_in_expression_view_with_order() -> None:
         assert key in item
     assert item["operands"] == ["psi", "kinetic"]
     # 内置项契约不受影响（自定义项不挤进闭集）。
-    assert view["builtin_kinds"] == ["kinetic", "vloc", "vh", "vxc", "kb"]
+    assert view["builtin_kinds"] == [
+        "kinetic", "vloc", "vh", "vxc", "kb", "vloc_sr", "vloc_lr",
+    ]
 
 
 @pytest.mark.parametrize(

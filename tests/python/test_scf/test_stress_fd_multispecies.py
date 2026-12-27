@@ -29,7 +29,7 @@ sys.path.insert(0, str(REPO_ROOT / "python"))
 from adm.scf import (  # noqa: E402
     BOHR_PER_ANGSTROM,
     calc_stress,
-    run_scf,
+    run,
 )
 
 from .conftest import (  # noqa: E402
@@ -68,7 +68,7 @@ def _calc_eos_pressure() -> float:
     energies = []
     for sign in (1.0, -1.0):
         scale = 1.0 + sign * PRESSURE_STEP
-        result = run_scf(
+        result = run(
             si_input(
                 cutoff=HSI_CUTOFF_HARTREE,
                 nspin=2,

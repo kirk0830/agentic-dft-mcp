@@ -12,8 +12,8 @@
 #   * msgpack-cxx（pin，header-only；conda 包自带 Boost config target ⇒ Findmsgpack MODULE 抢占）
 #   * fftw / openblas / openmpi（abi 档；版本钉死但接受漂移可见）
 #   * eigen / gtest（record 档，只记录）
-#   * libxc 5.2.3 **不在本文件**：conda-forge 只有其 python 绑定构建，无纯 C 5.2.3；
-#     由同一安装脚本源码构建纯 C 进本 env 前缀（ADR-0051 A1.1，revival ADR-0049 D10）。
+#   * libxc 7.2.1 **不在本文件**：用户 2026-12-24 裁源码构建（否 conda 预构建，ADR-0082 D8）；
+#     由同一安装脚本源码构建纯 C（CPU/AOT host）进本 env 前缀（ADR-0051 A1.1）。
 #   * LAPACK **不在本文件**：openblas 自带 LAPACK 符号（ADR-0051 A1.2，撤独立 lapack 包）。
 name: adm-deps
 channels:

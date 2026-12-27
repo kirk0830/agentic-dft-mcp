@@ -13,8 +13,8 @@ Hellmann-Feynman 力类推。因此本模块用**有限差分**（定义上正�
   故 `[E(+h) − E(−h)]/(2h)` 就是**矩阵元导数** `∂E/∂ε_ij`（ASE Voigt 6-矢量的
   `yz/xz/xy` 分量，也是 C++ 解析应力 `calc_strain_coupling_6` 的口径，不含工程剪切的 2 倍）。
   对角分量 `ε_ii = h` 只有一格（`∂E/∂ε_ii` 直接就是对称方向导数）。6 次中心差分共 **12 次**
-  `run_scf`。
-- 每次变形都用**同一 cutoff** 重跑 :func:`adm.scf.run_scf`（`G` 球随应变胞重新枚举 →
+  `run`。
+- 每次变形都用**同一 cutoff** 重跑 :func:`adm.scf.run`（`G` 球随应变胞重新枚举 →
   自动含基组不完备/Pulay 应力），**能量 kernel 一行不改**。
 - 单位：内部 **Hartree / Bohr³**（RULES §5）。`eV/Å³` 的换算与 ASE 的 6-矢量打包只在
   :class:`adm.ase.Calculator` 边界做（`HARTREE_TO_EV × BOHR_PER_ANGSTROM³`）。
@@ -53,7 +53,7 @@ from collections.abc import Callable, Sequence
 import numpy as np
 
 from .input import BOHR_PER_ANGSTROM
-from .run_scf import run_scf
+from .driver import run
 
 #: 六个独立应变分量，**ASE Voigt 序** ``xx, yy, zz, yz, xz, xy``（上三角）。
 STRAIN_COMPONENTS = ((0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1))
@@ -138,13 +138,13 @@ def calc_stress(
     pp_path: str | os.PathLike[str] | Sequence[str] | dict[str, str],
     strain_step: float = DEFAULT_STRAIN_STEP,
     scf_options: dict[str, object] | None = None,
-    run_scf_kernel: Callable[..., dict] = run_scf,
+    run_kernel: Callable[..., dict] = run,
     input_options: dict[str, object] | None = None,
 ) -> np.ndarray:
     """有限差分应变导数应力 ``σ_ij = (1/Ω) ∂E/∂ε_ij``（**Hartree / Bohr³**，拉伸为正）。
 
     六个 Voigt 分量各做一次中心差分：变形晶胞（分数坐标不变）后用**同一 cutoff** 重跑
-    ``run_scf``（`G` 球随应变胞重新枚举 → 含 Pulay/基组截断应力），
+    ``run``（`G` 球随应变胞重新枚举 → 含 Pulay/基组截断应力），
 
         σ_ij = [E(+h) − E(−h)] / (2 h Ω₀)，   Ω₀ = |det cell|（参考胞体积）
 
@@ -152,11 +152,11 @@ def calc_stress(
     导数，ASE Voigt 序 `yz/xz/xy` 的真张量分量），`i == j` 时 `ε_ii = ±h`。因此上式对
     全部六个分量都给出 `σ_ij`（不是非对角的 2 倍）。
 
-    取 ``run_scf`` 的 ``free_energy``（Mermin 变分量）：``σ = 0`` 时它与 ``energy`` 逐位相同，
+    取 ``run`` 的 ``free_energy``（Mermin 变分量）：``σ = 0`` 时它与 ``energy`` 逐位相同，
     ``σ > 0`` 时与 :mod:`adm.scf.forces` 的力同一个量（力也是 `F` 的位置导数）。
 
     Args
-        cell: (3, 3) 晶格矢量（**Å**，行；与 ``run_scf`` 的输入契约一致）。
+        cell: (3, 3) 晶格矢量（**Å**，行；与 ``run`` 的输入契约一致）。
         atom_positions: (natom, 3) 笛卡尔坐标（Å）。变形时按 ``F = I + ε`` 仿射跟随，
             分数坐标保持不变（即"整体均匀变形"，不是原子弛豫）。
         symbols: 原子符号列表（与 `positions` 等长；多物种就填全列表，物种元数据由
@@ -165,13 +165,13 @@ def calc_stress(
         cutoff: 平面波截断（Hartree）。**12 次变形共用同一 cutoff**（Pulay 项的来源）。
         xc: 泛函名（参考流程只支持 ``"lda_pz"``）。
         pp_path: 赝势 UPF 路径，多态（ADR-0033 决策1）：``str`` ⇒ 单物种，
-            ``list[str]`` / ``{symbol: path}`` ⇒ 多物种。原样透传给 ``run_scf``。
+            ``list[str]`` / ``{symbol: path}`` ⇒ 多物种。原样透传给 ``run``。
         strain_step: 差分步长 `h`（无量纲，默认 ``1e-3``）。非对角分量的对称扰动总量为
             `h`（每格 `h/2`），故 `h` 与六个分量的 Voigt 值同一量纲。
-        scf_options: 透传给 ``run_scf_kernel`` 的关键字（如 ``max_iter`` / ``tol_drho``）。
-        run_scf_kernel: 注入点——替换 SCF 驱动（ADR-0017 step3：签名即契约），只要接受
-            ``run_scf`` 的输入 dict 并返回含 ``free_energy`` / ``converged`` 的 dict。
-        input_options: 追加并入 ``run_scf`` 输入 dict 的可选键（如自旋键 ``nspin`` /
+        scf_options: 透传给 ``run_kernel`` 的关键字（如 ``max_iter`` / ``tol_drho``）。
+        run_kernel: 注入点——替换 SCF 驱动（ADR-0017 step3：签名即契约），只要接受
+            ``run`` 的输入 dict 并返回含 ``free_energy`` / ``converged`` 的 dict。
+        input_options: 追加并入 ``run`` 输入 dict 的可选键（如自旋键 ``nspin`` /
             ``uks`` / ``npol`` / ``initial_magnetization``，契约见 :mod:`adm.scf.input`）。
             ``None`` ⇒ 输入 dict 与既有 6 键逐位相同；不得覆盖有限差分负责的几何键
             （``cell`` / ``atoms`` / ``kmesh`` / ``cutoff`` / ``xc`` / ``pp_path``）。
@@ -209,7 +209,7 @@ def calc_stress(
         energies = []
         for sign in (1.0, -1.0):
             strained = calc_strained_geometry(cell_rows, positions, component, sign * step)
-            result = run_scf_kernel(
+            result = run_kernel(
                 {
                     "cell": strained[0],
                     "atoms": {"symbols": symbols_list, "positions": strained[1]},

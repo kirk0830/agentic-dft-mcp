@@ -5,9 +5,9 @@
 - ``adm.session._gpu.fields.FIELDS``（36 项：GPU 轨的 **device** prepare 组映射，25e-2b 含
   ``kb_c_block`` + pwproj 径向三场，25e-2c 含 forces/stress 五个 device 中间量槽，25e-2e
   含自旋/GGA 五个 per-channel 驻留场）；
-- ``adm.session._mpi.fields.FIELDS``（39 项：= registry 去掉 gpu-only ``potential_g`` 与无 wire
-  载体的 pwproj 元数据/读视图三项；25e-3a 起逐物种 ``kb_c_block`` 已登记入 registry；25e-3b 删
-  kb_c/D 四/E 组后总数 39）；
+- ``adm.session._mpi.fields.FIELDS``（40 项：= registry 去掉 gpu-only ``potential_g`` 与无 wire
+  载体的 pwproj 元数据/读视图三项，另加 wire-only 的 ``mask_radial``（wave-18/B1）；25e-3a 起
+  逐物种 ``kb_c_block`` 已登记入 registry；25e-3b 删 kb_c/D 四/E 组后总数 39）；
 - ``adm.session.Session`` 的公开面（读访问器 + 31 个 ``push_*`` 写入口）。
 
 **stress 组豁免**：14 项 E 组 staging 在 GPU 轨的载体是 host staging
@@ -58,6 +58,46 @@ def _stress_names() -> set[str]:
     return {spec.name for spec in FIELDS.values() if spec.group == "stress"}
 
 
+def _boxes_names() -> set[str]:
+    """boxes 组（wave-21/E3 四场 + wave-22/B1 盒自有格点五场 + E4 球格点两场 + B2a/B5a-sph
+    盒缓存七表）：GPU 轨带 device 场条目的见 :func:`_gpu_box_device_names`。"""
+    return {spec.name for spec in FIELDS.values() if spec.group == "boxes"}
+
+
+def _gpu_box_device_names() -> set[str]:
+    """GPU 轨 boxes 组 registry 场（G1 盒几何五场 + G2 球格点两表 + 盒缓存七表；
+    ``box_grid_offsets`` / S1 样条槽 / ``box_beta_y_gradient`` 为 GPU-only 内部槽）。"""
+    return {
+        "box_grid_origin",
+        "box_grid_spacing",
+        "box_grid_shape",
+        "box_grid_weights",
+        "box_grid_mask",
+        "box_spherical_points",
+        "box_spherical_weights",
+        "box_beta_y_uniform",
+        "box_beta_y_uniform_gradient",
+        "box_beta_y_spherical",
+        "box_short_values",
+        "box_short_gradient",
+        "box_points",
+        "box_upload_weights",
+        "box_upload_offsets",
+        "spherical_upload_weights",
+        "spherical_upload_offsets",
+    }
+
+
+def _resident_blocks_names() -> set[str]:
+    """wave-22/B2b 两新场（``psinkr`` 惰性驻留块 + ``vloc_lr_g`` 长程局域势 G 表）：
+    ``vloc_lr_g`` 于 wave-25/G6a 起 GPU device 可达（三轨，见 ``_gpu_only_names`` 之外的
+    正常条目）；``psinkr`` 于 wave-26/N2 起 GPU device 惰性块可达（``_gpu/psinkr.py``，
+    读取面三轨实装），但 device prepare 组表无独立槽条目（accessor 直读 device 块）。
+    〔superseded by wave-26/N2，2026-12-23：旧「psinkr 仍 threads/mpi 两轨（GPU 桩留 G6c）」
+    作废。〕"""
+    return {"psinkr"}
+
+
 def _pwproj_names() -> set[str]:
     """pwproj 组（F 组 6 项）的名字集：三轨可达（25e-1b 扩 mpi、25e-2b 扩 gpu）。"""
     return {spec.name for spec in FIELDS.values() if spec.group == "pwproj"}
@@ -78,6 +118,10 @@ def _gpu_only_names() -> set[str]:
     传输面）。``kb_c_block``（25e-2b）已由 25e-3a 登记进 registry（公开块观测面），不再是
     GPU-only 未登记槽。"""
     return {
+        "box_grid_offsets",
+        "box_beta_spline",
+        "box_short_spline",
+        "box_beta_y_gradient",
         "g_cart",
         "density_g",
         "vxc_g_forces",
@@ -98,8 +142,13 @@ def _no_wire_pwproj_names() -> set[str]:
 
 
 def _wire_only_mpi_names() -> set[str]:
-    """wire 有场但 MCP registry 未登记的 MPI-only 场（25e-3a 起 ``kb_c_block`` 已登记 ⇒ 空集）。"""
-    return set()
+    """wire 有场但 MCP registry 未登记的 MPI-only 场。
+
+    25e-3a 起 ``kb_c_block`` 已登记（空集）；wave-18/B1 加 ``mask_radial``（Wang mask 径向表，
+    ``FIELD_MASK_RADIAL`` 0x0030；只有 MPI 轨下行——threads 轨 mask 表留 Python、GPU 轨未接，
+    三轨可达性/公开访问器/MCP metadata 面留后续卡，故不登记进 ``adm.mcp.FIELDS``）；
+    """
+    return {"mask_radial"}
 
 
 def _mpi_fields() -> dict[str, object]:
@@ -111,16 +160,28 @@ def _mpi_fields() -> dict[str, object]:
     return mpi_fields
 
 
-def test_registry_registers_43_fields() -> None:
-    """43 项（25e-3b：49 − kb_c − D 径向四槽 − E 组耦合槽）。"""
-    assert len(FIELDS) == 43
+def test_registry_registers_63_fields() -> None:
+    """61 项（25e-3b：43 + wave-21/E4 球格点两表 + wave-22/B1 盒自有格点五场 + wave-22/B2a
+    S1/S2 盒缓存表五场 + wave-22/B2b psinkr / vloc_lr_g 两场 + wave-22/B5a-sph 球格点 stencil
+    表两场 + wave-22/B6a-1a 盒→rank 划分计划两场）。
+    〔wave-22/B5-del：旧全局子集几何四场退役，-4〕。"""
+    assert len(FIELDS) == 64
 
 
 def test_authoritative_names_equal_gpu_transport_table() -> None:
-    """gpu **device** 传输表 = 权威表去掉 stress 组与 GPU 无 device 条目的 pwproj 三项，另含
+    """gpu **device** 传输表 = 权威表去掉 stress 组、boxes 组、无 device prepare 组槽条目的
+    B2b ``psinkr``（wave-26/N2 起读取面走 ``_gpu/psinkr.py`` accessor，不入 device 表）
+    与 GPU 无 device 条目的 pwproj 三项，另含
     GPU-only device 槽（forces/stress 中间量五槽（25e-2c）+ 自旋/GGA per-channel 五槽（25e-2e）；
-    ``kb_c_block``（25e-2b）已由 25e-3a 登记入权威表，不再是 GPU-only 未登记槽）。"""
-    expected = (set(FIELDS) - _stress_names() - _gpu_no_pwproj_names()) | _gpu_only_names()
+    ``kb_c_block``（25e-2b）已由 25e-3a 登记入权威表，不再是 GPU-only 未登记槽）。
+    ``vloc_lr_g`` 于 wave-25/G6a 起已在 device 表内。"""
+    expected = (
+        set(FIELDS)
+        - _stress_names()
+        - (_boxes_names() - _gpu_box_device_names())
+        - _resident_blocks_names()
+        - _gpu_no_pwproj_names()
+    ) | _gpu_only_names()
     assert expected == set(GPU_FIELDS)
 
 
@@ -186,11 +247,17 @@ def test_hpsi_rotated_is_internal_only() -> None:
 
 
 def test_all_other_fields_reachable_on_three_tracks() -> None:
-    """三轨可达的例外只剩 ``potential_g``（gpu-only；D 组径向四槽 25e-3b 已删）。"""
+    """非三轨可达例外：``potential_g``（gpu-only）、盒→rank 两场（B6a GPU 退休登记）；
+    ``psinkr`` 于 wave-26/N2 起三轨可达（此前「GPU 桩留 G6c」已作废）；
+    ``vloc_lr_g`` 于 wave-25/G6a 起三轨可达。"""
     narrow = {name for name, spec in FIELDS.items() if spec.backends != frozenset(
         {"threads", "mpi", "gpu"}
     )}
-    assert narrow == {"potential_g"}
+    assert narrow == {
+        "potential_g",
+        "box_rank_ranges",
+        "box_rank_route",
+    }
 
 
 def test_stress_group_has_accessors_on_three_tracks() -> None:
@@ -211,11 +278,13 @@ def test_exposed_fields_have_facade_readers_except_potential_g() -> None:
 
 
 def test_pushable_matches_facade_write_points() -> None:
-    """``pushable`` 标记与 facade 上真实存在的 ``push_*`` 写入口**逐项相等**（31 个）。"""
+    """``pushable`` 标记与 facade 上真实存在的 ``push_*`` 写入口**逐项相等**（48 个；
+    wave-22/B5-del 旧全局子集几何四场退役，-4；wave-22/B5a-sph 球格点 stencil 两场，+2；
+    W1 遗漏的 ``box_short_gradient`` 元数据补齐，+1）。"""
     declared = {spec.name for spec in FIELDS.values() if spec.pushable}
     with_writer = {name for name in FIELDS if hasattr(Session, "push_" + name)}
     assert declared == with_writer
-    assert len(declared) == 31
+    assert len(declared) == 49
     assert "kb_p" not in declared, "kb_p 生产 push 通道 25e-3b 已删（只读观测）"
 
 

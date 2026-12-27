@@ -526,7 +526,11 @@ def _density_in_g(state, g_cart, cutoff):
 
 
 def _vxc_in_g(state, g_cart, cutoff):
-    """``v_xc(G)``（球内）：NLCC 项的自变量，由 ``ρ_total = ρ_val + ρ_core`` 的 PZ 势 FFT 得。"""
+    """``v_xc(G)``（球内）：NLCC 项的自变量，由 ``ρ_total = ρ_val + ρ_core`` 的 PZ 势 FFT 得。
+
+    本约定（v_xc 恒 LDA-PZ）与力侧（泛函场）在 pbe 下口径不同；pbe/nspin2 + NLCC 应力组合
+    已在 session staging 入口显式拒（I55c），泛函跟随路线见 future-plans FP-04（未来 ADR）。
+    """
     total = np.asarray(state["rho_grid"], dtype=np.float64)
     if state.get("rho_core_grid") is not None:
         total = total + np.asarray(state["rho_core_grid"], dtype=np.float64)
@@ -587,7 +591,7 @@ def calc_stress_analytic(state: Mapping[str, Any]) -> StressAnalytic:
     - ``rho_spin_grid``：``(npt, nspin)`` 逐通道价密度（``nspin=2`` 共线自旋）[③]；给出即走
       自旋 per-channel 对角项（物种无关）。
     - ``xc_energy`` / ``rho_vxc_integral``：参考 SCF 的 ``E_xc`` 与 ``Σ_s∫v_xc^s·ρ_s``（Hartree）；
-      给出即**直接用**（与 run_scf 能量项同源），缺则由同一批势核从密度现算 [③]。
+      给出即**直接用**（与 run 能量项同源），缺则由同一批势核从密度现算 [③]。
     - ``grid_g_cart`` / ``grid_shape``：**全网格**倒格矢与 FFT 形状（GGA 通量场的谱梯度入参；
       与球内 ``g_cart`` 不同）[③]。
     - ``rho_core_grid``：``(npt,)`` NLCC 芯密度（**体**密度 Bohr⁻³，只进 XC 与 ⑦）。
@@ -694,7 +698,7 @@ def stress_state_from_reference(session, reference, *, use_nlcc=None, rho_core_g
         session: :class:`adm.session.Session`（其 ``setup`` 已由参考 SCF 驱动做过）。只读
             ``volume`` / ``lattice`` / ``positions`` / ``charges`` / ``rho_g`` / ``rho_grid`` /
             ``wfc(ik)`` / ``g_shifted(ik)`` 与密度布局桥（``density_rows``/``density_g_rows``）。
-        reference: :func:`adm.session.reference_scf`（或 ``run_scf``，同键 dict）的返回：取
+        reference: :func:`adm.session.reference_scf`（或 ``run``，同键 dict）的返回：取
             ``config``（pp_paths/cutoff）、``occupation``、``kpoints`` 权重。
         use_nlcc: 参考 SCF 是否把芯密度叠加进 XC 输入密度。``False`` ⇒ 本 state **不含** ⑦
             （与 SCF 的 XC 输入密度一致）；``True`` ⇒ 必须同时给 ``rho_core_grid``；``None``
@@ -710,8 +714,8 @@ def stress_state_from_reference(session, reference, *, use_nlcc=None, rho_core_g
 
     **自旋 / GGA**（``rho_spin`` 非 None 或 ``xc != lda_pz``）：驻留视图仍限 ``nspin=1`` /
     ``lda_pz``（``reference_scf`` 的边界），自旋波函数与逐通道密度不在 Session 视图上，故本函数
-    **转调** :func:`adm.scf.stress_run_scf.stress_state_from_result`（同一 ``state`` 契约，参考侧
-    改由 ``run_scf`` + :func:`adm.scf.stress_run_scf.reference_scf_with_wfc` 捕获的球内波函数
+    **转调** :func:`adm.scf.stress_run.stress_state_from_result`（同一 ``state`` 契约，参考侧
+    改由 ``run`` + :func:`adm.scf.stress_run.reference_scf_with_wfc` 捕获的球内波函数
     提供，键 ``reference["wavefunctions"]``）。两条路径的 ④⑤⑦ 表与 ``state`` 键集合同源。
 
     Raises
@@ -719,7 +723,7 @@ def stress_state_from_reference(session, reference, *, use_nlcc=None, rho_core_g
         ValueError: 自旋/GGA 参考态缺 ``wavefunctions``（无法凭空造出逐通道波函数）。
     """
     from adm.io import read_upf
-    from adm.session._layout import density_g_rows, density_rows
+    from adm.session._layout import density_g_rows, density_rows, gather_rows
 
     from .stress_multispecies import flat_species_tables, species_tables_list
 
@@ -735,12 +739,12 @@ def stress_state_from_reference(session, reference, *, use_nlcc=None, rho_core_g
             "赝势带 PP_NLCC：请显式声明参考 SCF 的 NLCC 口径（use_nlcc=False，或 "
             "use_nlcc=True + rho_core_grid），本适配器不猜 SCF 的 XC 输入密度")
     if reference.get("rho_spin") is not None or str(config.get("xc", "lda_pz")) != "lda_pz":
-        from .stress_run_scf import stress_state_from_result
+        from .stress_run import stress_state_from_result
 
         if reference.get("wavefunctions") is None:
             raise ValueError(
                 "自旋/GGA 参考态需要球内波函数：请用 "
-                "adm.scf.stress_run_scf.reference_scf_with_wfc 跑参考 SCF（它把捕获的波函数放进 "
+                "adm.scf.stress_run.reference_scf_with_wfc 跑参考 SCF（它把捕获的波函数放进 "
                 "result['wavefunctions']）——reference_scf 的驻留视图仍限 nspin=1 / lda_pz")
         return stress_state_from_result(
             reference, reference["wavefunctions"], use_nlcc=bool(use_nlcc))
@@ -755,8 +759,10 @@ def stress_state_from_reference(session, reference, *, use_nlcc=None, rho_core_g
     npt = int(pws["npt"])
     rho_g_full = np.zeros(npt, dtype=np.complex128)
     rho_g_full[np.asarray(density_g_rows(session))] = np.asarray(session.rho_g())
-    rho_grid_full = np.zeros(npt, dtype=np.float64)
-    rho_grid_full[np.asarray(density_rows(session))] = np.asarray(session.rho_grid())
+    rho_grid_full = np.asarray(
+        gather_rows(np.asarray(session.rho_grid(), dtype=np.float64), density_rows(session)),
+        dtype=np.float64,
+    )
     occupations = reference["occupation"]
     if not isinstance(occupations, (list, tuple)):
         occupations = [occupations]

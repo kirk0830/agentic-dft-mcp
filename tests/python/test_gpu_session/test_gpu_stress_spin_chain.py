@@ -32,6 +32,7 @@ from adm.scf.stress_analytic import calc_stress_analytic, ewald_reference, voigt
 from adm.scf.stress_multispecies import flat_species_tables
 from adm.session import allocate_stress, init_stress_staging, reference_scf, stress_terms
 from adm.session._gpu.stress_staging import GpuStressDevice
+from adm.validation import NSPIN2_PBE_TOL_DRHO_FLOOR
 
 pytestmark = gpu_only
 
@@ -42,7 +43,14 @@ CUTOFF_HARTREE = 20.0
 #: 与 MCP ``SAME_STATE_*["gpu"]`` 同档（同态对照；跨实现容差级）。
 SAME_STATE_FLOOR = 1e-12
 SAME_STATE_RTOL = 1e-7
-GGA_SCF = {"max_iter": 400, "tol_drho": 1e-10, "tol_energy": 1e-10}
+#: 参考环是 nspin2×pbe 的无对称（``reference_scf`` 无对称约化路径）SCF ⇒ 磁化通道在 ADR-0082
+#: D13/D9 登记的噪声地板上（libxc 7.2.1 ``GGA_C_PBE`` ζ=0 上下通道 ≤1 ulp 不对称）：GPU 轨
+#: 实测 ``tol_drho=1e-10`` 不收敛（400 代卡 drho~2e-7、最小 3.8e-10），``tol_drho=1e-8`` 38 代收敛
+#: （drho 2.75e-9；threads 同口径 35 代）。取产品登记的默认地板（与
+#: ``adm.validation.NSPIN2_PBE_TOL_DRHO_FLOOR`` 逐字同源，不新造数字）；``tol_energy`` 不变。
+GGA_SCF = {
+    "max_iter": 400, "tol_drho": NSPIN2_PBE_TOL_DRHO_FLOOR, "tol_energy": 1e-10
+}
 
 
 def _diamond_pbe_spin_input() -> dict:

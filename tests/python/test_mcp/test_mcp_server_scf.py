@@ -2,13 +2,13 @@
 
 **agent 即引擎**（F-ORCH / ADR-0021）是本卡的核心断言：Si 金刚石 Γ-only 的 SCF 里每一步都是一次
 ``tools/call``（init → 备料 → setup → allocate_* → 三组 init → 逐轮 三势/potential_grid/solve_warm/
-占据/ρ 累加/能量/Δρ/收敛/混合 → 写回驻留 → 力），不调 ``run_scf_to_convergence``、也不在测试里拼
+占据/ρ 累加/能量/Δρ/收敛/混合 → 写回驻留 → 力），不调 ``run_to_convergence``、也不在测试里拼
 ``adm.session`` 的 SCF 组合。收敛量对 :func:`adm.session.reference_scf`（冻结参考环）打 1e-8 容差：
 能量 / 自由能 / 熵 / 力 / 逐 k 谱与占据，外加**逐代能量与 Δρ 轨迹**（证明是同一组合，不是另一条
 数值路线）。
 
 另外两条：
-- **skill 是可选封装**：``run_scf_to_convergence`` 在同一构型上复现同一收敛量；
+- **skill 是可选封装**：``run_to_convergence`` 在同一构型上复现同一收敛量；
 - **GPU / MPI 轨**：GPU 走 skill 路径对照 threads 参考环能量；MPI 经 server 自己拉起的计算子进程
   真跑同一条 skill 全链（client 零 MPI），能量对 threads 参考环。缺依赖/缺二进制的环境显式 skip，
   绝不假装通过。
@@ -45,6 +45,9 @@ import pytest  # noqa: E402
 pytest.importorskip("fastmcp", reason="MCP 端到端测试需要 fastmcp（pip extra: mcp）")
 
 from adm.mcp.server import build_server  # noqa: E402
+from adm.scf import get_davidson_conv_thr  # noqa: E402
+from adm.scf.davidson import DEFAULT_ENERGY_TOLERANCE  # noqa: E402
+from adm.scf.schedule import SCF_SCHEDULE_FLOOR  # noqa: E402
 from adm.session import reference_scf  # noqa: E402
 from fastmcp import Client  # noqa: E402
 from mcp_server_cases import (  # noqa: E402
@@ -129,13 +132,33 @@ def test_agent_primitive_scf_matches_reference_composition(agent_scf: dict, orac
     assert np.allclose(agent_scf["drho_history"], reference_drho, atol=SAME_COMPOSITION_TOL)
 
 
+def test_agent_primitive_scf_schedule_matches_qe_law(agent_scf: dict) -> None:
+    """agent 编排流的 ``eigensolve/solve_warm(ethr)`` 阈值轨迹逐代等于 QE ethr 律（ADR-0083 D11）。
+
+    调度原语经产品 tool 调（``calc_density_residual_energy`` → ``get_davidson_conv_thr``），
+    ``ethr_prev`` 是编排局部值；首轮锚值 = kernel 缺省 ``|Δε|`` 门，单调收紧到 floor。
+    """
+    ethrs = np.asarray(agent_scf["ethr_history"], dtype=np.float64)
+    dr2s = np.asarray(agent_scf["dr2_history"], dtype=np.float64)
+    assert ethrs.size == agent_scf["n_iterations"] == dr2s.size
+    assert ethrs[0] == DEFAULT_ENERGY_TOLERANCE
+    differences = np.diff(ethrs)
+    assert np.all(differences <= 0.0) and np.any(differences < 0.0)
+    assert ethrs[-1] == SCF_SCHEDULE_FLOOR
+    for previous, following, dr2 in zip(ethrs[:-1], ethrs[1:], dr2s[:-1]):
+        expected = get_davidson_conv_thr(
+            float(previous), float(dr2), 8.0, floor=SCF_SCHEDULE_FLOOR
+        )
+        assert following == pytest.approx(expected, rel=1e-15, abs=0.0)
+
+
 # --------------------------------------------------------------------------------------
 # 2. skill 路径（可选封装）：同一构型复现同一收敛量
 # --------------------------------------------------------------------------------------
 
 
-def test_skill_run_scf_matches_reference(oracle: dict) -> None:
-    """``run_scf_to_convergence`` 包 ``reference_scf``：同一构型同一收敛量（1e-8）。"""
+def test_skill_run_matches_reference(oracle: dict) -> None:
+    """``run_to_convergence`` 包 ``reference_scf``：同一构型同一收敛量（1e-8）。"""
 
     async def scenario() -> dict:
         async with Client(build_server()) as client:
@@ -144,7 +167,7 @@ def test_skill_run_scf_matches_reference(oracle: dict) -> None:
             session_id = str(opened["context"]["session_id"])
             try:
                 return await bridge.call(
-                    "run_scf_to_convergence", session_id=session_id, config=wire(raw_input())
+                    "run_to_convergence", session_id=session_id, config=wire(raw_input())
                 )
             finally:
                 await bridge.call("close", session_id=session_id)
@@ -184,7 +207,7 @@ def test_gpu_smoke_skill_path() -> None:
             assert opened["context"]["backend"] == "gpu"
             try:
                 return await bridge.call(
-                    "run_scf_to_convergence",
+                    "run_to_convergence",
                     session_id=session_id,
                     config=wire(raw_input()),
                     **SCF_KWARGS,
@@ -218,7 +241,7 @@ def test_mpi_skill_path_matches_threads_reference() -> None:
             try:
                 before = await bridge.call("session_status", session_id=session_id)
                 skill = await bridge.call(
-                    "run_scf_to_convergence",
+                    "run_to_convergence",
                     session_id=session_id,
                     config=wire(raw_input()),
                     **SCF_KWARGS,

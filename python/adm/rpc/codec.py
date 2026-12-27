@@ -393,17 +393,20 @@ def decode_payload(op: int, payload: bytes | bytearray | memoryview) -> list[obj
 def encode_reply(
     request_op: int, status: int, fields: Sequence[object] = (), message: str = ""
 ) -> bytes:
-    """回复 payload：`[status, 回复字段…]`；status != 0 时改为 `[status, message]`。"""
+    """回复 payload：`[status, 回复字段…]`；status != 0 且无字段时改为 `[status, message]`。
+
+    核状态码（`DavidsonStatus.NOT_CONVERGED` 等，非 0 且 ≤ KERNEL_STATUS_MAX）可以携带结果
+    字段：`status != 0` + 字段齐 = 核结果态（无 message）；`status != 0` + 空字段 = 语义拒绝/
+    错误文案（`[status, message]`）。两者在线上按「有无结果字段」消歧。
+    """
     if ops.is_reply_op(request_op) or request_op < ops.OP_INIT:
         raise ProtocolError("回复信封只用于生命周期/热点/数据请求 op（控制帧不走回复位）")
     schema = _schema_for(ops.REPLY_SCHEMA, request_op)
     status_code = _require_int(status, 0, 0xFFFFFFFF, "status")
-    if status_code != 0:
-        if len(fields) != 0:
-            raise ProtocolError("status != 0 的回复不得带结果字段")
+    if status_code != 0 and len(fields) == 0:
         return _pack([status_code, str(message)])
     if message:
-        raise ProtocolError("status == 0 的回复不得带 message")
+        raise ProtocolError("非 0 状态带结果字段或 0 状态时不得带 message")
     if len(fields) != len(schema):
         raise ProtocolError(f"回复字段数不符：schema {len(schema)}，收到 {len(fields)}")
     return _pack(
@@ -415,7 +418,11 @@ def encode_reply(
 def decode_reply(
     request_op: int, payload: bytes | bytearray | memoryview
 ) -> tuple[int, list[object], str]:
-    """回复 payload 解码：返回 `(status, fields, message)`（status != 0 时 fields 为空）。"""
+    """回复 payload 解码：返回 `(status, fields, message)`。
+
+    `status != 0` 时：`[status, message]`（两元素且次元素 str）= 错误/拒绝（fields 空）；
+    `[status, 字段…]`（schema+1 元素）= 核结果态（如 NOT_CONVERGED 带 converged/niter/残差）。
+    """
     if ops.is_reply_op(request_op) or request_op < ops.OP_INIT:
         raise ProtocolError("回复信封只用于生命周期/热点/数据请求 op（控制帧不走回复位）")
     schema = _schema_for(ops.REPLY_SCHEMA, request_op)
@@ -424,9 +431,15 @@ def decode_reply(
         raise ProtocolError("回复 payload 需要非空 msgpack array（首元素 = status）")
     status = _require_int(items[0], 0, 0xFFFFFFFF, "回复 status")
     if status != 0:
-        if len(items) != 2:
-            raise ProtocolError("status != 0 的回复必须是 [status, message] 两元素")
-        return status, [], _require_str(items[1], "回复 message")
+        if len(items) == 2 and isinstance(items[1], str):
+            return status, [], _require_str(items[1], "回复 message")
+        if len(items) != len(schema) + 1:
+            raise ProtocolError(
+                "status != 0 的回复必须是 [status, message] 两元素或 status+结果字段"
+            )
+        return status, [
+            _decode_field(kind, item) for kind, item in zip(schema, items[1:], strict=True)
+        ], ""
     if len(items) != len(schema) + 1:
         raise ProtocolError(
             f"回复元素数不符：schema {len(schema)} + status，收到 {len(items)}"

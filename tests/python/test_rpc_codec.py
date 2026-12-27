@@ -192,7 +192,7 @@ def _reencode(case: dict) -> bytes:
     if case["kind"] == "reply":
         status, fields, message = rpc.decode_reply(case["op"], payload)
         assert status == case["status"] and message == case["message"]
-        if status == 0:
+        if case["fields"]:
             _assert_fields(case["fields"], fields)
         else:
             assert fields == []
@@ -273,6 +273,41 @@ def test_cross_language_echo(case: dict, tmp_path: Path) -> None:
     assert echoed_op == op
     assert rpc.write_frame(op, payload) == frame
     assert bytes(echoed_payload) == payload
+
+
+def test_prepare_box_cache_request_roundtrip_and_echo(tmp_path: Path) -> None:
+    """ADR-0085 D4/D8：OP_PREPARE_BOX_CACHE 12 项 payload（尾部 box_points/box_refine/锚中心）往返。"""
+    fields: list[object] = [
+        np.array([0], dtype=np.int32),
+        np.array([2.5], dtype=np.float64),
+        np.array([0, 4], dtype=np.int64),
+        [np.array([1.0, 2.0]), np.array([1.0])],
+        [np.array([1.5, 2.5]), np.array([0.5])],
+        123456789,
+        987654321,
+        15.0,
+        np.array([0.75], dtype=np.float64),
+        np.arange(6, dtype=np.float64) * 0.5,
+        2,
+        np.array([4.0, 4.0, 4.0], dtype=np.float64),
+    ]
+    op = int(ops.OP_PREPARE_BOX_CACHE)
+    payload = rpc.encode_payload(op, fields)
+    decoded = rpc.decode_payload(op, payload)
+    assert len(decoded) == 12
+    for position, (want, got) in enumerate(zip(fields, decoded, strict=True)):
+        if isinstance(want, np.ndarray):
+            np.testing.assert_array_equal(got, want)
+        elif isinstance(want, list):
+            assert len(got) == len(want)
+            for item, value in zip(want, got, strict=True):
+                np.testing.assert_array_equal(value, item)
+        else:
+            assert got == want, (position, got, want)
+    frame = rpc.write_frame(op, payload)
+    if ECHO is not None:
+        echoed = _run_echo(frame, tmp_path)
+        assert echoed == frame, "OP_PREPARE_BOX_CACHE 经 C++ echo 往返后漂移"
 
 
 # ---- G3 布局：ext 头 / 显式 LE / complex interleaved -------------------------------
@@ -470,7 +505,7 @@ def test_sequence_roundtrip_and_wire_shape() -> None:
     calls = [
         (ops.OP_ACCEPT_WFC, rpc.encode_payload(ops.OP_ACCEPT_WFC, [0])),
         (ops.OP_POTENTIAL_GRID, rpc.encode_payload(ops.OP_POTENTIAL_GRID, [])),
-        (ops.OP_EIGENSOLVE, rpc.encode_payload(ops.OP_EIGENSOLVE, [0, 8, 1e-10, 100, 2, 40])),
+        (ops.OP_EIGENSOLVE, rpc.encode_payload(ops.OP_EIGENSOLVE, [0, 8, 1e-10, 100, 2, 40, 1e-6])),
     ]
     encoded = codec.encode_sequence(calls)
     # 与 C++ 逐字节镜像：嵌套 array，逐项 [u32 op(最小宽度), bin payload]。
@@ -549,10 +584,20 @@ def test_bad_results_payloads_raise_protocol_error() -> None:
 
 def test_reply_envelope_rejects_status_message_conflict() -> None:
     with pytest.raises(rpc.ProtocolError):
-        rpc.encode_reply(ops.OP_ACCEPT_WFC, 7, [1])  # status != 0 不得带结果字段
+        rpc.encode_reply(ops.OP_ACCEPT_WFC, 7, [1])  # 零字段 op 带结果字段 ⇒ 字段数不符
     with pytest.raises(rpc.ProtocolError):
         rpc.encode_reply(ops.OP_ACCEPT_WFC, 0, [1], message="boom")  # status == 0 不得带 message
     with pytest.raises(rpc.ProtocolError):
-        rpc.decode_reply(ops.OP_EIGENSOLVE, msgpack.packb([0]))  # 缺结果字段（schema 2 项）
+        rpc.decode_reply(ops.OP_EIGENSOLVE, msgpack.packb([0]))  # 缺结果字段（schema 3 项）
     with pytest.raises(rpc.ProtocolError):
-        rpc.decode_reply(ops.OP_EIGENSOLVE, msgpack.packb([7, "boom", 1]))  # 错误回复只两元素
+        rpc.decode_reply(ops.OP_EIGENSOLVE, msgpack.packb([7, "boom", 1]))  # 字段数不符且非两元素
+    with pytest.raises(rpc.ProtocolError):
+        rpc.encode_reply(ops.OP_EIGENSOLVE, 7, [None, 1, None, "extra"])
+    # 核结果态（NOT_CONVERGED）可携带结果字段；错误态是 [status, message]。
+    converged = np.asarray([True, False, True, False], dtype=np.bool_)
+    norms = np.asarray([1e-7, 2e-2, 3e-7, 4e-2], dtype=np.float64)
+    payload = rpc.encode_reply(ops.OP_EIGENSOLVE, 7, [converged, 100, norms], "")
+    status, fields, message = rpc.decode_reply(ops.OP_EIGENSOLVE, payload)
+    assert status == 7 and message == ""
+    assert np.array_equal(fields[0], converged) and int(fields[1]) == 100
+    assert np.allclose(fields[2], norms)

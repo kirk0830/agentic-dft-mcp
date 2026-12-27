@@ -3,7 +3,7 @@
 本模块是 :mod:`adm.scf.hamiltonian_gpu` 的 **numpy 同契约对应物**（契约以 cupy 版为权威，
 两者对同输入在浮点舍入内逐项一致，见 ``tests/python/test_hpsi.py``）：不组装 ``ng × ng``
 稠密哈密顿量，直接把 ``H`` 作用在波函数系数上（``O(ng)`` 存储、逐 G/逐带并行），供 CPU
-生产路径（``run_scf`` 矩阵自由本征求解器，wave-4/04）消费。稠密路径（``run_scf`` 的
+生产路径（``run`` 矩阵自由本征求解器，wave-4/04）消费。稠密路径（``run`` 的
 ``_calc_potential_matrix`` / ``_calc_hamiltonian`` + ``eigh``）**只作小 ng 测试 golden**，
 PW 生产永不物化 ``ng × ng``（ADR-0023 决策 1）。
 
@@ -36,16 +36,22 @@ PW 生产永不物化 ``ng × ng``（ADR-0023 决策 1）。
 ``(ng,)`` 单带。内存：随 ``nbands`` 增长的大缓冲只有势项的全网格缓冲 ``(nbands, npt)``
 （scatter 网格 + FFT 往返临时，``npt`` ~ 网格点数）；三项结果累加进同一输出缓冲（``hpsi`` 里
 ``+=``），无临时大矩阵，KB 只存 ``O(ng·rank + rank²)``。**不做**迭代对角化（Rayleigh-Ritz /
-block Davidson 是 wave-4/02-03）、``run_scf`` 集成（wave-4/04）。
+block Davidson 是 wave-4/02-03）、``run`` 集成（wave-4/04）。
 """
 
 from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 # P/C 分解是 host numpy 代码（cupy 版也在 host 侧算），与 FFT 后端无关：只应有一份实现。
 from .hamiltonian_gpu import calc_kb_factorization
 from .planewave import fft_g_to_grid, fft_grid_to_g
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
 
 __all__ = [
     "calc_kb_factorization",
@@ -54,6 +60,8 @@ __all__ = [
     "hpsi_kb_blocks",
     "hpsi_kinetic",
     "hpsi_potential",
+    "hpsi_potential_from_grid",
+    "hpsi_potential_grid",
     "hpsi_vloc_vh_vxc",
 ]
 
@@ -90,12 +98,103 @@ def hpsi_kinetic(coefficients, kinetic):
     return result[0] if single else result
 
 
+def hpsi_potential_grid(potential_g, grid_shape):
+    """全网格 ``V(G)`` → 实空间 ``V(r) = FFT⁻¹[V(G)]``（:func:`hpsi_potential_from_grid` 的预计算步）。
+
+    逐位等于 :func:`hpsi_potential` 内部那一步 ``fft_g_to_grid(values, shape)``；供同一 act 内
+    多个能带复用同一张 ``V(r)``（带不变量外提，不改 FFT/归一约定）。
+
+    Args
+        potential_g: (npt,) 全网格 ``V(G)``（Hartree）。
+        grid_shape: ``enumerate_planewaves(...)["grid_shape"]``。
+
+    Returns
+        (npt,) complex128 实空间 ``V(r)``（展平 C-order；与 ``fft_g_to_grid`` 同形）。
+    """
+    shape = tuple(int(count) for count in grid_shape)
+    values = np.asarray(potential_g)
+    if values.shape != (int(np.prod(shape)),):
+        raise ValueError(f"potential_g shape {values.shape} != grid points {int(np.prod(shape))}")
+    return np.asarray(fft_g_to_grid(values, shape))
+
+
+def hpsi_potential_from_grid(
+    coefficients: NDArray[np.complex128],
+    potential_grid: NDArray[np.complex128],
+    sphere_index: NDArray[np.int32],
+    grid_shape: tuple[int, int, int],
+    *,
+    psi_grid: NDArray[np.complex128] | None = None,
+) -> NDArray[np.complex128]:
+    """局域势项（已预计算实空间 ``V(r) = potential_grid``）经乘 → FFT 回 G → gather 球内。
+
+    与 :func:`hpsi_potential` 同一核，只把「``V(G)`` → ``V(r)`` 的 FFT」换成调用方预计算值；
+    逐位相同（同一 scatter / 乘法 / FFT 序）。``psi_grid`` 可再省去 scatter + 前向 FFT：供同
+    act 内已由盒侧建好的 ``refine=1`` ψ 实空间场共享（唯一乘积/FFT 核不变）；未传保持原入口。
+
+    Args
+        coefficients: (nbands, ng) 或 (ng,) 球内系数（球外分量不参与，由 scatter 置 0）。
+        potential_grid: (npt,) 展平 C-order 实空间 ``V(r)``（由 :func:`hpsi_potential_grid` 得）。
+        sphere_index: (ng,) 球内分量在展平网格中的下标（``basis["sphere_index"]``）。
+        grid_shape: ``enumerate_planewaves(...)["grid_shape"]``。
+        psi_grid: 可选 (nbands, npt)（单带可为 (npt,)）complex128 ψ 实空间场
+            ``Σ_G ψ_G e^{iG·r}``；给定时跳过 scatter + 前向 FFT。
+
+    Returns
+        与 ``coefficients`` 同形。
+    """
+    batch, single = _as_batch(coefficients)
+    shape = tuple(int(count) for count in grid_shape)
+    npt = int(np.prod(shape))
+    indices = np.asarray(sphere_index)
+    if indices.shape != (batch.shape[1],):
+        raise ValueError(f"sphere_index shape {indices.shape} != ng {batch.shape[1]}")
+    values = np.asarray(potential_grid)
+    if values.shape != (npt,):
+        raise ValueError(f"potential_grid shape {values.shape} != grid points {npt}")
+    precomputed: NDArray[np.complex128] | None = None
+    if psi_grid is not None:
+        precomputed = np.asarray(psi_grid)
+        if single and precomputed.ndim == 1:
+            precomputed = precomputed[np.newaxis, :]
+        if precomputed.shape != (batch.shape[0], npt):
+            raise ValueError(
+                f"psi_grid shape {precomputed.shape} != (nbands, grid points) "
+                f"{(batch.shape[0], npt)}"
+            )
+        if precomputed.dtype != np.complex128:
+            raise TypeError(f"psi_grid dtype {precomputed.dtype} must be complex128")
+    result = _hpsi_potential_product(batch, values, indices, shape, psi_grid=precomputed)
+    return result[0] if single else result
+
+
+def _hpsi_potential_product(
+    batch: NDArray[np.complex128],
+    potential_grid: NDArray[np.complex128],
+    indices: NDArray[np.int32],
+    shape: tuple[int, int, int],
+    *,
+    psi_grid: NDArray[np.complex128] | None = None,
+) -> NDArray[np.complex128]:
+    """``scatter → FFT → 乘 V(r) → FFT → gather`` 的内核（两入口共用，单一实现）。"""
+    npt = int(np.prod(shape))
+    if psi_grid is None:
+        # scatter：球外分量为 0（变分基只有球内分量，球外必须显式清零，否则 FFT 会把垃圾带回来）
+        full_grid = np.zeros((batch.shape[0], npt), dtype=np.complex128)
+        full_grid[:, indices] = batch
+        periodic = fft_g_to_grid(full_grid, shape)
+    else:
+        periodic = psi_grid
+    product_g = fft_grid_to_g(periodic * potential_grid, shape)
+    return product_g[:, indices]
+
+
 def hpsi_potential(coefficients, potential_g, sphere_index, grid_shape):
     """局域势项（已合并的 ``vloc + vh + vxc``）经 FFT 实空间乘：``V(G_i−G_j)ψ_j``。
 
     scatter 球内系数到全网格 → ``u(r) = Σ_G ψ_G e^{iG·r}`` → 乘 ``V(r) = FFT⁻¹[potential_g]``
     → FFT 回 G → gather 球内。等价于稠密 ``V(G_i−G_j)@ψ``（**循环**卷积口径与
-    ``run_scf._calc_potential_matrix`` 的 ``mod grid_shape`` 相同；padded 网格保证
+    ``driver._calc_potential_matrix`` 的 ``mod grid_shape`` 相同；padded 网格保证
     ``|G_i−G_j| ≤ 2G_max`` 不折叠）。k 相位在 V 的作用中消去（V 周期，见模块文档）。
 
     Args
@@ -117,13 +216,8 @@ def hpsi_potential(coefficients, potential_g, sphere_index, grid_shape):
     values = np.asarray(potential_g)
     if values.shape != (npt,):
         raise ValueError(f"potential_g shape {values.shape} != grid points {npt}")
-    # scatter：球外分量为 0（变分基只有球内分量，球外必须显式清零，否则 FFT 会把垃圾带回来）
-    full_grid = np.zeros((batch.shape[0], npt), dtype=np.complex128)
-    full_grid[:, indices] = batch
-    periodic = fft_g_to_grid(full_grid, shape)
     potential_grid = fft_g_to_grid(values, shape)
-    product_g = fft_grid_to_g(periodic * potential_grid, shape)
-    result = product_g[:, indices]
+    result = _hpsi_potential_product(batch, potential_grid, indices, shape)
     return result[0] if single else result
 
 
@@ -179,7 +273,14 @@ def hpsi_kb(coefficients, kb_projectors, kb_coupling, volume):
     return result[0] if single else result
 
 
-def hpsi_kb_blocks(coefficients, kb_projectors, kb_coupling_blocks, kb_coupling_offsets, volume):
+def hpsi_kb_blocks(
+    coefficients: np.ndarray,
+    kb_projectors: np.ndarray,
+    kb_coupling_blocks: Sequence[np.ndarray],
+    kb_coupling_offsets: Sequence[int],
+    volume: float,
+    becp_input: np.ndarray | None = None,
+) -> np.ndarray:
     """KB 非局域项（矩阵自由 GEMV，**逐物种 Dij 分块施加**）：``(1/volume)·P·(C·(P†ψ))``。
 
     25f-4（ADR-0055 D2）块契约的 numpy 落点（与 :func:`adm.scf.hamiltonian_gpu.hpsi_kb` 同契约、
@@ -188,12 +289,23 @@ def hpsi_kb_blocks(coefficients, kb_projectors, kb_coupling_blocks, kb_coupling_
     :func:`hpsi_kb`（全矩阵）逐位相同；多块时块内累加序相同、跨块相加序不同（数学等价，差在
     末 ulp）。存储 ``O(ng·rank + Σ rank_κ²)``，**不构造 ng×ng**。
 
+    ``becp_input`` 是**注入缝**（wave-18/A3，ADR-0058 D1 Layer 4a；ADR-0060 D9 去布尔路由）：
+    becp 显式入参的先例是应力链 :func:`calc_stress_nonlocal`（``hpsi_kb`` 已算过并归一过的 becp
+    作为输入，避免重复计算）；盒局域路径（B5-impl 重建）用它把实空间盒投影 ``⟨β_i|ψ⟩``
+    塞进既有收缩，``C·becp`` 与 ``P·x/Ω`` 两步一字不改。
+    行为由数据存在性单维导出（无布尔旗标）：``None`` = 内部计算 ``P†ψ``（默认路径逐位不变）；
+    给出数组 = 注入。非法组合（形状非 ``(nbands, rank)``，单带一维入参除外）显式抛
+    ``ValueError``（见 :func:`_as_becp_input`），分支闭合不留未定义支。
+
     Args
         coefficients: (nbands, ng) 或 (ng,) 球内系数。
         kb_projectors: (ng, rank) ``calc_kb_factorization`` 的 ``projectors``。
         kb_coupling_blocks: 逐物种耦合块序列（每块 ``(rank_κ, rank_κ)`` 或扁平 ``(rank_κ²,)``）。
         kb_coupling_offsets: 块列偏移前缀和（长 nblocks+1，首 0、末 rank、首尾相接）。
         volume: 晶胞体积（Bohr³，``1/Ω`` 只在此乘一次）。
+        becp_input: (nbands, rank)（单带入参时也收 (rank,)）已算好的 becp，列序须与
+            ``kb_projectors`` 的列序一致（= ``AtomicRadialFlattenedMapping`` 的 KB 规范序）。
+            **给定时跳过** ``P†ψ`` 的 GEMV，直接消费注入值；``None``（默认）走原流程逐位不变。
 
     Returns
         与 ``coefficients`` 同形。
@@ -221,12 +333,39 @@ def hpsi_kb_blocks(coefficients, kb_projectors, kb_coupling_blocks, kb_coupling_
             )
     if offsets[-1] != rank:
         raise ValueError(f"kb_coupling_offsets 末项 {offsets[-1]} != rank {rank}")
-    overlaps = batch @ projectors.conj()  # becp = P†ψ：(nbands, rank)
-    projected = np.empty_like(overlaps)
-    for block, begin, stop in zip(blocks, offsets[:-1], offsets[1:]):
-        projected[:, begin:stop] = overlaps[:, begin:stop] @ block.T
+    if becp_input is None:
+        overlaps = batch @ projectors.conj()  # becp = P†ψ：(nbands, rank)
+    else:
+        overlaps = _as_becp_input(becp_input, batch.shape[0], rank)
+    projected = apply_kb_d_blocks(overlaps, blocks, offsets)
     result = (projected @ projectors.T) / float(volume)  # P·x / volume
     return result[0] if single else result
+
+
+def apply_kb_d_blocks(
+    overlaps: NDArray[np.complex128],
+    kb_coupling_blocks: Sequence[NDArray[np.float64]],
+    kb_coupling_offsets: Sequence[int],
+) -> NDArray[np.complex128]:
+    """逐物种耦合块施加 ``C·becp``（``(nband, rank)``；与 :func:`hpsi_kb_blocks` 同一逐块写入序）。"""
+    projected = np.empty_like(overlaps)
+    for block, begin, stop in zip(
+        kb_coupling_blocks, kb_coupling_offsets[:-1], kb_coupling_offsets[1:]
+    ):
+        projected[:, begin:stop] = overlaps[:, begin:stop] @ block.T
+    return projected
+
+
+def _as_becp_input(becp_input: np.ndarray, nbands: int, rank: int) -> np.ndarray:
+    """注入的 becp 规整成 ``(nbands, rank)``（单带时接受 ``(rank,)``）；形状不符抛 ``ValueError``。"""
+    values = np.asarray(becp_input)
+    if values.ndim == 1 and nbands == 1:
+        values = values[np.newaxis, :]
+    if values.shape != (nbands, rank):
+        raise ValueError(
+            f"becp_input shape {values.shape} != ({nbands}, {rank})（须为已算好的 becp，列序同 kb_projectors）"
+        )
+    return values
 
 
 def hpsi(coefficients, basis, potential_g, kb_projectors, kb_coupling, grid_shape, volume):
@@ -234,7 +373,7 @@ def hpsi(coefficients, basis, potential_g, kb_projectors, kb_coupling, grid_shap
 
     ``H = diag(kinetic) + V(G_i−G_j) + H_KB``，三项分别由 :func:`hpsi_kinetic` /
     :func:`hpsi_potential` / :func:`hpsi_kb` 给出，结果**累加进同一输出缓冲**（零临时大矩阵）。
-    等价于稠密 ``run_scf._calc_hamiltonian(...) @ ψ``，差别只在浮点舍入与求和结合律。
+    等价于稠密 ``driver._calc_hamiltonian(...) @ ψ``，差别只在浮点舍入与求和结合律。
 
     Args
         coefficients: (nbands, ng) 或 (ng,) 球内系数。

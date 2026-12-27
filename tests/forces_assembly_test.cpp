@@ -485,8 +485,8 @@ public:
             std::span<double>(g_cart_.data(), g_cart_.size()),
             std::span<double>(g_squared_.data(), g_squared_.size()),
             std::span<double>(kinetic_.data(), kinetic_.size()), work_.slab_work, work_.stick_work,
-            work_.send_buf, work_.recv_buf, work_.plans,
-            std::span<double>(force_work_.data(), force_work_.size()),
+            work_.send_buf, work_.recv_buf, work_.plans, validate_taken_, validate_locals_,
+            validate_counts_, std::span<double>(force_work_.data(), force_work_.size()),
             std::span<double>(component_.data(), component_.size()),
             std::span<double>(masked_.data(), masked_.size()),
             std::span<double>(ewald_g_cart_.data(), ewald_g_cart_.size()),
@@ -510,7 +510,7 @@ public:
                                layout_.ngrid_z, layout_.stick_columns,
                                std::span<const Complex>(grid_scratch_.data(), slab_count), field_g_,
                                work_.slab_work, work_.stick_work, work_.send_buf, work_.recv_buf,
-                               work_.plans);
+                               work_.plans, validate_taken_, validate_locals_, validate_counts_);
         };
         execute_one(std::span<const double>(rho_slab_.data(), rho_slab_.size()));
         bool core_present = false;
@@ -578,6 +578,11 @@ public:
             std::fill(array->begin(), array->end(),
                       Complex(DIRTY_SCRATCH_VALUE, DIRTY_SCRATCH_VALUE));
         }
+        // ADR-0079 D3：布局校验工作区（taken/locals/counts）同样注入脏值——校验函数自清后
+        // 消费，故脏值不得改变结果（逐位门由本函数调用方断言）。
+        std::fill(validate_taken_.begin(), validate_taken_.end(), char{7});
+        std::fill(validate_locals_.begin(), validate_locals_.end(), std::size_t{0xDEADBEEFULL});
+        std::fill(validate_counts_.begin(), validate_counts_.end(), std::size_t{0xDEADBEEFULL});
     }
 
 private:
@@ -965,6 +970,10 @@ private:
     }
 
     void build_scratch() {
+        // ADR-0079 D3：布局校验工作区（caller-owned、setup 定尺复用）。
+        validate_taken_.assign(layout_.ngrid_x * layout_.ngrid_y, 0);
+        validate_locals_.assign(partition_.ns_local, 0U);
+        validate_counts_.assign(partition_.nrank, 0U);
         grid_scratch_.assign(partition_.nplane_local * layout_.ngrid_x * layout_.ngrid_y,
                              Complex{});
         field_g_.assign(field_rows_ + options_.field_scratch_padding, Complex(SENTINEL, -SENTINEL));
@@ -1003,6 +1012,9 @@ private:
     adm::FftGridRankPartition partition_;
     std::array<double, 9> reciprocal_;
     Workspace work_;
+    std::vector<char> validate_taken_;
+    std::vector<std::size_t> validate_locals_;
+    std::vector<std::size_t> validate_counts_;
     adm::PlanewaveParallelMapping map_;
     std::size_t active_rows_ = 0;
     std::size_t field_rows_ = 0;
@@ -1788,7 +1800,7 @@ TEST(ForcesAssembly, NoAddedAllocationAndScratchReuse) {
         assembly_allocations = probe.count();
     }
     EXPECT_EQ(status, adm::ForcesStatus::OK);
-    // 对比基线＝同两次 fft_grid_to_g；残量为旧 FFT/MPI scratch（Debug 10/18，Release 2/10）。
+    // 对比基线＝同两次 fft_grid_to_g。
     std::size_t fft_allocations = 0;
     {
         AllocationProbe probe;
@@ -1800,6 +1812,11 @@ TEST(ForcesAssembly, NoAddedAllocationAndScratchReuse) {
                   << "  two_fft=" << fft_allocations << std::endl;
     }
     EXPECT_EQ(assembly_allocations, fft_allocations);
+    // ADR-0079 D4 全零门：T005 int 镜像＋per-stick cursor＋校验腿 scratch 落地后，装配链与
+    // 两次 FFT 的项目侧分配**绝对值为 0**（不再只是"装配不新增"；覆盖范围＝项目侧 operator new，
+    // 不含 MPI/FFTW 内部）。
+    EXPECT_EQ(assembly_allocations, 0U);
+    EXPECT_EQ(fft_allocations, 0U);
 
     // 输出缓冲区尾部哨兵：内核只写 natom*3 行。
     for (std::size_t index = problem.natom * 3; index < assembly.force_result().size(); ++index) {

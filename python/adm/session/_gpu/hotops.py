@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from adm.scf import forces_gpu
+from adm.scf.davidson import DEFAULT_RESIDUAL_TOLERANCE
 from adm.scf.davidson_gpu import davidson as davidson_gpu
 from adm.scf.ewald import _select_alpha
 from adm.scf.forces import calc_force_ewald
@@ -31,8 +32,10 @@ from adm.scf.hamiltonian_gpu import hpsi as hpsi_gpu
 from adm.scf.planewave_gpu import fft_g_to_grid, fft_grid_to_g
 from adm.scf.rayleigh_ritz_gpu import rayleigh_ritz as rayleigh_ritz_gpu
 
+from .._box_hpsi import validate_strategy
 from .._guard import require_pwproj_a_route, require_pwproj_ready
 from .._pwproj import session_mapping
+from .box_hpsi import gpu_box_hpsi, make_box_hpsi_device
 from .pwproj import species_channel_layout
 
 if TYPE_CHECKING:
@@ -78,15 +81,35 @@ class HotOps:
         max_iterations: int,
         expansion_factor: int,
         max_subspace: int,
-    ) -> tuple[object, NDArray[np.bool_], int]:
-        """一次 block Davidson；返回 (status, converged[nband], niter)。**仅 OK 时内部已 accept**。
+        *,
+        hpsi_ready: bool = False,
+        residual_tolerance: float = DEFAULT_RESIDUAL_TOLERANCE,
+        strategy: str = "canonical",
+        kb_strategy: str = "box_uniform",
+    ) -> tuple[object, NDArray[np.bool_], int, NDArray[np.float64]]:
+        """一次 block Davidson；返回 (status, converged[nband], niter, residual_norms[nband])。
+
+        ``status`` 由内核逐带双门收敛位如实映射（全带收敛 ⇒ ``OK``，否则 ``NOT_CONVERGED``）；
+        **两者都在内部已 accept**（末轮 Ritz 矢量有效）。``residual_tolerance`` = 逐带真残差范数
+        阈值（Hartree，ADR-0083 D1/D10）。
 
         ``psi_init`` = 驻留 ``wfc(ik)``（front），Ritz 矢量写 ``wfc_back(ik)``；与 threads 轨同一
         ping-pong 语义。内核护栏失败（残差线性相关，``davidson_gpu`` 的 ``ValueError``）映射成
         ``DavidsonStatus.RANK_DEFICIENT`` 并**显式告警**（不静默把失败当成功）。
+
+        ``hpsi_ready=True``（可选提示，缺省 False ＝本函数自己算首轮 ``Hψ``）：调用方声明驻留
+        ``hpsi_apply(ik)`` 已是当前 ``wfc(ik)`` front 的 ``Hψ``（同一次默认算符作用的结果）⇒
+        首轮直接消费它、省一次重复 ``Hψ``（值逐位同）。算符表达式**非默认**时不复用（表达式参考
+        路的 ``hpsi`` 与这里的默认 ``_operator`` 不同值 ⇒ 诚实地重算，不混用）。
+
+        ``strategy="box"`` 用与 ``hpsi(strategy="box")`` 同一 ``make_box_hpsi_device`` 闭包跑
+        ``davidson_gpu``（Γ-only、``use_nlcc=False``）；box 下忽略 ``hpsi_ready``（保守重算首轮
+        ``Hψ``，不与 canonical 驻留 ``hpsi_apply`` 混用），其余 Davidson 参数与状态映射不变。
         """
         workspace = self._open_workspace()
         cupy = workspace.cupy
+        resolved = validate_strategy(strategy, kb_strategy, default_strategy="canonical")
+        box_apply = make_box_hpsi_device(self, int(ik), kb_strategy) if resolved == "box" else None
         key = self._check_ik(ik, "eigensolve")
         band = int(nband)
         if band != workspace.nband:
@@ -108,17 +131,28 @@ class HotOps:
                 f"nbase_x {guard} >= max_subspace {int(max_subspace)}: "
                 "the Davidson subspace would exceed the full plane-wave space"
             )
-        apply_h = self._operator(key)
+        if resolved == "box":
+            options = {}
+            apply_h = box_apply
+        else:
+            if hpsi_ready and not self._expression.is_default:
+                hpsi_ready = False  # 表达式非默认 ⇒ 不复用（表达式路的 hpsi ≠ 默认 _operator）
+            options = (
+                {"hpsi_init": workspace.array("hpsi_apply", key)} if hpsi_ready else {}
+            )  # 只在复用命中时传（缺省不传 ⇒ 其它调用方/展示驱动逐字不变）
+            apply_h = self._operator(key)
         try:
-            evals, psi_ritz, hpsi_ritz, niter, converged = davidson_gpu(
+            evals, psi_ritz, hpsi_ritz, niter, converged, residual_norms = davidson_gpu(
                 apply_h,
                 workspace.array("wfc", key),
                 band,
                 workspace.array("kinetic", key),
                 energy_tolerance=float(energy_tolerance),
+                residual_tolerance=float(residual_tolerance),
                 max_iterations=iterations,
                 expansion_factor=factor,
                 max_subspace=int(max_subspace),
+                **options,
             )
         except ValueError as error:
             warnings.warn(
@@ -126,7 +160,12 @@ class HotOps:
                 RuntimeWarning,
                 stacklevel=2,
             )
-            return self._status("DavidsonStatus", "RANK_DEFICIENT"), np.zeros(band, dtype=bool), 0
+            return (
+                self._status("DavidsonStatus", "RANK_DEFICIENT"),
+                np.zeros(band, dtype=bool),
+                0,
+                np.zeros(band, dtype=np.float64),
+            )
         workspace.array("wfc_back", key)[...] = psi_ritz
         workspace.array("hpsi_rotated", key)[...] = hpsi_ritz
         workspace.array("evals", key)[...] = evals
@@ -134,10 +173,14 @@ class HotOps:
         self._refresh("hpsi_rotated", key)
         self._refresh("evals", key)
         self.accept_wfc(key)
+        converged_host = cupy.asnumpy(converged).astype(bool)
+        residual_host = cupy.asnumpy(residual_norms).astype(np.float64)
+        status_name = "OK" if bool(converged_host.all()) else "NOT_CONVERGED"
         return (
-            self._status("DavidsonStatus", "OK"),
-            cupy.asnumpy(converged).astype(bool),
+            self._status("DavidsonStatus", status_name),
+            converged_host,
             int(niter),
+            residual_host,
         )
 
     def hpsi(
@@ -146,6 +189,9 @@ class HotOps:
         psi: NDArray[np.complex128] | None = None,
         result: NDArray[np.complex128] | None = None,
         custom_contribution: Mapping[str, object] | None = None,
+        *,
+        strategy: str | None = None,
+        kb_strategy: str = "box_uniform",
     ) -> None:
         """result ← H·psi（两者 (nband, ng_w(ik)) complex128 C 连续，不得别名）。
 
@@ -158,8 +204,16 @@ class HotOps:
         """
         workspace = self._open_workspace()
         cupy = workspace.cupy
+        resolved = validate_strategy(strategy, kb_strategy, default_strategy="canonical")
+        if resolved == "box":
+            if custom_contribution is not None or not self._expression.is_default:
+                raise ValueError("strategy='box' 与自定义表达式 / custom_contribution 二选一")
+            gpu_box_hpsi(self, int(ik), psi, result, kb_strategy)
+            return
+        if strategy == "canonical" and custom_contribution is not None:
+            raise ValueError("strategy='canonical' 与 custom_contribution 二选一")
         key = self._check_ik(ik, "hpsi")
-        if custom_contribution is not None or not self._expression.is_default:
+        if strategy is None and (custom_contribution is not None or not self._expression.is_default):
             self._expression_act(key, psi, result, custom_contribution)
             return
         coefficients = (
@@ -181,6 +235,8 @@ class HotOps:
 
         Ritz 矢量写 ``wfc_back(ik)``、旋转后的 ``Hψ`` 写 ``hpsi_rotated(ik)``（threads 轨同一
         槽位）；``evals_all`` 与 ``evals`` 同为 ``nband``（serial 的 ``nstart == nband``）。
+        ``evals`` 只做**一次** device→host 传输，两返回值由该 host 副本复制（同值契约不变；
+        ADR-0080 A3 去重）。
         """
         workspace = self._open_workspace()
         cupy = workspace.cupy
@@ -197,10 +253,11 @@ class HotOps:
         workspace.array("hpsi_rotated", key)[...] = hpsi_rotated
         self._refresh("wfc_back", key)
         self._refresh("hpsi_rotated", key)
+        evals_host = cupy.asnumpy(evals)
         return (
             self._status("RayleighRitzStatus", "OK"),
-            cupy.asnumpy(evals),
-            cupy.asnumpy(evals),
+            evals_host,
+            evals_host.copy(),
             cupy.asnumpy(vcc),
         )
 
@@ -259,7 +316,7 @@ class HotOps:
         """三势 assembly：``V(G) = (vh_g + fft(vxc_grid)) + vloc_g`` → ``V(r)``（全驻留，无参数）。
 
         逐行镜像 ``src/scf/potential.cpp::calc_potential_grid`` 的 ①-④（含左结合求和序）与
-        ``run_scf._potential._assemble_potential`` 的同一表达式：``vxc_grid`` 实→复 → 正 FFT →
+        ``driver._potential._assemble_potential`` 的同一表达式：``vxc_grid`` 实→复 → 正 FFT →
         ``(vh + vxc) + vloc`` → 逆 FFT。驻留 ``potential_g``（V(G)，hpsi 的操作数）与
         ``potential_grid_field``（V(r)，访问器/诊断）都由这两步给出。
         """

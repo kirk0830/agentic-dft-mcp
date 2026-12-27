@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from . import _visibility
+from ._wiring import wired
 
 if TYPE_CHECKING:
     from fastmcp import Context
@@ -26,6 +27,7 @@ def bind_context(context_type: Any) -> None:
     globals()["Context"] = context_type
 
 
+@wired
 async def select_tool_group(groups: list[str] | None = None, ctx: Context | None = None) -> dict:
     """列出可用 tool 组，或启用指定组解锁其 tool（渐进式披露）。
 
@@ -48,6 +50,7 @@ async def select_tool_group(groups: list[str] | None = None, ctx: Context | None
     return {"available": await _visibility.group_status(ctx)}
 
 
+@wired
 async def select_stage(stage: str, ctx: Context | None = None) -> dict:
     """按 SCF 阶段解锁 tool 组（prep/setup/init/scf_loop/post/full）。
 
@@ -58,6 +61,7 @@ async def select_stage(stage: str, ctx: Context | None = None) -> dict:
     return await _visibility.enable_stage(ctx, stage)
 
 
+@wired
 async def list_tools_paged(
     page: int = 0,
     page_size: int = 20,

@@ -19,5 +19,9 @@ void expose_binding(pybind11::module_& scope);
 void expose_binding_kernels(pybind11::class_<CpuCalculationContext>& wrapper);
 // wave-14/25b-2：通用 ⟨G|f⟩ 投影核（free function，无驻留状态）挂在同一子模块上。
 void expose_pwproj(pybind11::module_& scope);
+// wave-18/A1：三次样条基础设施（1D + 3D 张量积，ADR-0058 D2）。
+void expose_math(pybind11::module_& scope);
+// wave-39/W6-3a：去算符语义通用二次型收缩与 G 空间形式因子力/能原语。
+void expose_generic(pybind11::module_& scope);
 
 } // namespace adm::binding

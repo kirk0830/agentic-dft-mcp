@@ -19,13 +19,25 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from adm import _BUILD_HINT, _core
+import numpy as np
 
+from adm import _BUILD_HINT, _core
+from adm.scf.davidson import DEFAULT_RESIDUAL_TOLERANCE
+
+from ._box_hpsi import dispatch_threads_eigensolve, dispatch_threads_hpsi
+from ._box_cache import BoxCacheOps
+from ._box_coupling import BoxCouplingOps
+from ._box_fft import BoxFftOps
+from ._box_spectral import BoxSpectralOps
+from ._boxes import BoxOps, bump_positions_version, reset_box_versions, reset_positions_version
 from ._expression import ExpressionOps, OperatorExpression
 from ._guard import require_pwproj_a_route, require_pwproj_ready, require_stress_entry
 from ._kb_blocks import KbBlockOps
+from ._potential_group import note_potential_grid, note_potential_write, reset_potential_slot, reset_potential_state, reset_potential_versions
+from ._psinkr import PsinkrOps, bump_wfc_version, record_eigensolve_status, record_wfc_reset
 from ._pwproj import PwprojOps, record_species_meta
 from ._threads_stress import ThreadsStressOps
+from ._vloc_lr import VlocLrOps, record_vloc_g_write
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -37,12 +49,26 @@ _CLOSED_MESSAGE = "Session 已 clean：驻留资源已释放，须重新 setup +
 
 
 def _write(view: Any, values: Any) -> Any:
-    """把 ``values`` 写进驻留视图（零拷贝）并返回该视图——threads 轨 push 的返回契约。"""
+    """把 ``values`` 写进驻留视图（零拷贝）并返回**只读**视图——threads 轨 push 的返回契约。
+
+    写入在本 helper 内完成（内部合法写句柄，ADR-0072 D5：对外递出的驻留视图一律只读）；
+    返回前收口 writeable，故 push 返回值不能再被就地改写。
+    """
     view[:] = values
+    view.setflags(write=False)
     return view
 
 
-class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
+class ThreadsSession(
+    ExpressionOps,
+    ThreadsStressOps,
+    KbBlockOps,
+    PwprojOps,
+    BoxOps, BoxCacheOps, BoxCouplingOps,
+    BoxFftOps, BoxSpectralOps,
+    PsinkrOps,
+    VlocLrOps,
+):
     """threads 轨（in-process 多线程 FFTW/OpenBLAS）SCF 原语面。
 
     典型顺序：构造 → setup → allocate_eigensolve / allocate_kb / allocate_rho /
@@ -54,9 +80,10 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
             共享同一全局配置，后构造的 session 的取值不重新配置）。
 
     视图借用契约：任何返回 numpy 数组的访问器都是**零拷贝驻留视图**，其 base 链持有本
-    session 的 scope（scope 不会因 Python 侧引用消失而释放）。但 `clean()`/`setup()`/
-    `allocate_*` 会重建驻留缓冲，`accept_wfc`/`eigensolve`-OK 会奇偶换 wfc 指针 ⇒ 之后
-    必须重新取视图，旧视图内容未定义。`push_X` 写的是**同样这些视图**，故同样适用借用契约。
+    session 的 scope（scope 不会因 Python 侧引用消失而释放）。**对外递出恒只读**
+    （ADR-0072 D5）：就地写物理上抛 ``ValueError``，写必须经 ``push_X``（写在本 helper 内完成，
+    返回值同样是只读视图）。但 `clean()`/`setup()`/`allocate_*` 会重建驻留缓冲，
+    `accept_wfc`/`eigensolve`-OK 会奇偶换 wfc 指针 ⇒ 之后必须重新取视图，旧视图内容未定义。
     """
 
     def __init__(self, backend: str = "threads", n_threads: int = 1) -> None:
@@ -78,6 +105,11 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
         self._expression = OperatorExpression()
         # 两轮自定义项协议的 pending 态（wave-9/20c）：至多一个，第二段提交后清空。
         self._expression_pending: dict[str, object] | None = None
+        # 写点记录槽（wave-23/C5；参照 MPI 先例，小摘要/3×natom 快照，不存 npt 镜像）：
+        # vloc_lr 消费守卫已读记录摘要/positions_version（C6a 事件化）；盒守卫（declaration/
+        # box_geometry/sphere）消费版本槽同型住 owner 小 dict（``_box_versions``，C6b，惰性建）。
+        self._positions_snapshot: NDArray[np.float64] | None = None
+        self._vloc_g_fingerprint: str | None = None
 
     # ---- 生命周期 -----------------------------------------------------------------
     def setup(
@@ -89,15 +121,28 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
         """备料一次：几何 → 两布局划分/映射/棒表 → FFT 工作区/plans → 场存储（可重入）。"""
         self._context.setup(lattice, cutoff, k_cart)
         self._closed = False
+        self._positions_snapshot = None
+        self._vloc_g_fingerprint = None
+        reset_positions_version(self)
+        reset_box_versions(self)  # 盒守卫三计数器作废（与盒就绪位同位；allocate_forces/potential 不作废）
+        reset_potential_state(self)  # 势写点三版本 + 势组会话槽作废（C7/ADR-0074；与盒就绪位同位防 ABA）
+        record_wfc_reset(self)
 
     def clean(self) -> None:
         """释放驻留资源；之后的原语/视图入口抛 RuntimeError（setup 可重新打开）。"""
         self._context.clean()
         self._closed = True
+        self._positions_snapshot = None
+        self._vloc_g_fingerprint = None
+        reset_positions_version(self)
+        reset_box_versions(self)  # 盒守卫三计数器作废（与盒就绪位同位）
+        reset_potential_state(self)  # 势写点三版本 + 势组会话槽作废
+        record_wfc_reset(self)
 
     def allocate_eigensolve(self, nband: int, expansion_factor: int) -> None:
         """eigensolve 组预分配（C++ 侧方法名仍为 ``prepare_eigensolve``，此处只是 Python 名）。"""
         self._open_context().prepare_eigensolve(nband, expansion_factor)
+        record_wfc_reset(self)
 
     def allocate_kb(self, angular_momenta: NDArray[np.int32], natom: int) -> None:
         """KB 组预分配（C++ ``prepare_kb``）：列秩 = ``natom · Σ_l channel_l·(2l+1)``。"""
@@ -110,6 +155,9 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
     def allocate_potential(self) -> None:
         """三势组预分配（C++ ``prepare_potential``）：``vh_g``/``vloc_g``/``vxc_grid`` + scratch。"""
         self._open_context().prepare_potential()
+        self._vloc_g_fingerprint = None  # vloc_g 槽重建（零初始化）⇒ 写点指纹记录作废
+        reset_potential_versions(self, ("vh", "vxc"))  # vh_g/vxc_grid 槽重建零初始化 ⇒ 版本作废
+        reset_potential_slot(self)  # 势组会话槽作废（C7/ADR-0074）
 
     def allocate_forces(
         self,
@@ -125,9 +173,11 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
         同时把 ``species_index`` 的聚簇序小元数据记到 Python session 层（25f-2）：``init_pwproj_tables``
         构建 ``AtomicRadialFlattenedMapping`` 时用它校验原子聚簇前提（C++ 不驻留该数组）。
         """
-        record_species_meta(self, species_index, natom, len(angular_by_species))
+        record_species_meta(self, species_index, natom, len(angular_by_species), presence=presence)
         self._open_context().prepare_forces(natom, angular_by_species, radial_sizes, presence,
                                             species_index, cutoff_rho_hartree)
+        self._positions_snapshot = None  # 新 forces 槽位（positions 须重新写点）
+        reset_positions_version(self)  # 版本槽与快照同位作废（回退分支承接）
 
     def allocate_stress(self, alpha: float) -> None:
         """应力的 E-staging 组预分配（C++ ``prepare_stress``）——**只 own 存储**，内容由 Python 填。
@@ -156,11 +206,30 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
         max_iterations: int,
         expansion_factor: int,
         max_subspace: int,
-    ) -> tuple[object, NDArray[np.bool_], int]:
-        """一次 block Davidson；返回 (status, converged[nband], niter)。**仅 OK 时内部已 accept**。"""
-        return self._open_context().eigensolve(
-            ik, nband, energy_tolerance, max_iterations, expansion_factor, max_subspace
-        )
+        *,
+        hpsi_ready: bool = False,
+        residual_tolerance: float = DEFAULT_RESIDUAL_TOLERANCE,
+        strategy: str = "canonical",
+        kb_strategy: str = "box_uniform",
+    ) -> tuple[object, NDArray[np.bool_], int, NDArray[np.float64]]:
+        """一次 block Davidson；返回 (status, converged[nband], niter, residual_norms[nband])。
+
+        ``status`` ∈ ``{OK, NOT_CONVERGED, RANK_DEFICIENT, ...}``：**OK 与 NOT_CONVERGED 都在
+        内部已 accept**（末轮 Ritz 矢量是有效最佳估计，``NOT_CONVERGED`` 只是如实标志，
+        ``converged``/``residual_norms`` 如实）；其余非 OK 保持 front 不动、结果不可信。
+        ``residual_tolerance`` = 逐带真残差范数阈值（Hartree，ADR-0083 D1/D10）；首轮只接受残差 ~0
+        （``FIRST_ROUND_EXACT_NORM``＝精确本征基，D13），第二轮起才是残差安全网 + |Δε| 精度门。
+
+        ``hpsi_ready``（可选提示，语义见 :meth:`adm.session.Session.eigensolve`）：**本轨忽略它、
+        照常重算首轮 ``Hψ``（＝既有行为）**——C++ 本征核自己算 ``Hψ``，没有消费宿主驻留
+        ``hpsi_apply`` 的缝（诚实回退，不是静默零桩）。
+        ``strategy="box"`` 走与 ``hpsi(strategy="box")`` 同一 C++ 盒 applier（Γ-only，
+        ``use_nlcc=False``；``kb_strategy`` ∈ box_uniform/box_spherical）；``rayleigh_ritz`` 免 strategy。
+        """
+        # hpsi_ready 本轨忽略（照常重算首轮 Hψ，见 docstring）；eigensolve 多传 residual_tolerance
+        return dispatch_threads_eigensolve(self, ik, nband, energy_tolerance, max_iterations,
+            expansion_factor, max_subspace, hpsi_ready=hpsi_ready,
+            residual_tolerance=float(residual_tolerance), strategy=strategy, kb_strategy=kb_strategy)
 
     def hpsi(
         self,
@@ -168,6 +237,9 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
         psi: NDArray[np.complex128] | None = None,
         result: NDArray[np.complex128] | None = None,
         custom_contribution: Mapping[str, object] | None = None,
+        *,
+        strategy: str | None = None,
+        kb_strategy: str = "box_uniform",
     ) -> None:
         """result ← H·psi（两者 (nband, ng_w(ik)) complex128 C 连续，不得别名）。
 
@@ -177,20 +249,14 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
         ``_expression_act`` 的 numpy 参考组合（host 侧，与 gpu/mpi 轨同一 free function）。
         ``custom_contribution`` 非 None ⇒ 进两轮协议第二段（wave-9/20c：表达式含
         ``kind="custom"`` 项时由 agent 客户端提交贡献，server 只做契约校验 + 按项序左结合）。
+        ``strategy="box"`` 走 C++ 盒 applier（Γ-only、``use_nlcc=False``，与自定义表达式二选一）；
+        ``strategy="canonical"`` 强制 canonical 快路径；``rayleigh_ritz`` 直接消费 ``hpsi_apply`` 免 strategy。
         """
-        context = self._open_context()
-        if custom_contribution is not None or not self._expression.is_default:
-            self._expression_act(ik, psi, result, custom_contribution)
-            return
-        context.hpsi(
-            ik,
-            self.wfc(ik) if psi is None else psi,
-            self.hpsi_apply(ik) if result is None else result,
-        )
+        dispatch_threads_hpsi(self, ik, psi, result, custom_contribution, strategy, kb_strategy)
 
     def _expression_store(self, ik: int, values: NDArray[np.complex128]) -> None:
         """act 结果写回驻留 ``hpsi_apply(ik)``（threads 轨 = 零拷贝视图写）。"""
-        _write(self.hpsi_apply(ik), values)
+        _write(self._writeable("hpsi_apply", ik), values)
 
     def rayleigh_ritz(
         self, ik: int, nband: int
@@ -201,6 +267,7 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
     def accept_wfc(self, ik: int) -> None:
         """把 wfc_back(ik) 提升为 front（换指针）；之后 wfc(ik) 视图须重取。"""
         self._open_context().accept_wfc(ik)
+        bump_wfc_version(self, ik)
 
     def rho_from_wfc(
         self,
@@ -223,6 +290,7 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
     def potential_grid(self) -> None:
         """三势 assembly：V(r) ← V_H(G) + V_loc(G) + V_xc(r)（全驻留，无参数）。"""
         self._open_context().potential_grid()
+        note_potential_grid(self)  # C14/T2：组装写点戳（借路新鲜度门）
 
     def grid_to_g(
         self,
@@ -235,10 +303,7 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
         None 哨兵语义）。
         """
         context = self._open_context()
-        context.grid_to_g(
-            self.rho_complex() if field_grid is None else field_grid,
-            self.rho_g() if field_g is None else field_g,
-        )
+        context.grid_to_g(self.rho_complex() if field_grid is None else field_grid, self._writeable("rho_g") if field_g is None else field_g)
 
     def g_to_grid(
         self,
@@ -251,10 +316,7 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
         同一默认口径）。
         """
         context = self._open_context()
-        context.g_to_grid(
-            self.rho_g() if field_g is None else field_g,
-            self.rho_complex() if field_grid is None else field_grid,
-        )
+        context.g_to_grid(self.rho_g() if field_g is None else field_g, self._writeable("rho_complex") if field_grid is None else field_grid)
 
     def forces(
         self,
@@ -271,11 +333,9 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
         :func:`adm.session.init_pwproj_tables`）。
         """
         require_pwproj_a_route(self, "forces")
-        return self._open_context().forces(
-            species_index, angular_by_species, presence, occupations_by_k, kweights, alpha
-        )
+        return self._open_context().forces(species_index, angular_by_species, presence, occupations_by_k, kweights, alpha)
 
-    # ---- 七个应力分项原语（T3c-4b；逐 k 两项 + 全局五项，k 权重/求和留调用方）-------------
+    # ---- 应力面前置守卫（七个分项原语见 ``ThreadsStressOps``，同一 mixin 包）-------------
     def _require_stress(self, name: str, *, needs_pwproj: bool = False) -> None:
         """应力面统一前置守卫（16c-4c 项2）：C++ 侧只有 pybind assert（文案含 ``prepare_stress``），
         在 Python 边界先拦下 ⇒ 用户只见公开名 ``allocate_stress``（措辞归 ``adm.session._guard``）。
@@ -285,76 +345,6 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
         （裁决④ pin A 路线）。
         """
         require_stress_entry(self, self._open_context(), name, needs_pwproj=needs_pwproj)
-
-    def stress_kinetic(
-        self, ik: int, occupation: NDArray[np.float64]
-    ) -> tuple[object, NDArray[np.float64]]:
-        """① 动能单 k 项；返回 (status, stress_6[6] Hartree/Bohr³)。``occupation`` = f_nk（未乘 k 权重）。"""
-        self._require_stress("stress_kinetic")
-        return self._open_context().stress_kinetic(ik, occupation)
-
-    def stress_nonlocal(
-        self,
-        ik: int,
-        occupation: NDArray[np.float64],
-        angular_by_species: Sequence[NDArray[np.int32]],
-        kb_overlap: NDArray[np.complex128],
-        kappa: int = 0,
-    ) -> tuple[object, NDArray[np.float64]]:
-        """⑤ KB 非局域单 k 项（物种 ``kappa``）；``kb_overlap`` = becp_κ ``(nb_occ, rank_κ)``。
-
-        径向表取 pwproj F 组（须 ``allocate_pwproj``）；``angular_by_species`` 单元素 = 该物种
-        投影子角动量，**行序唯一来源是 mapping 通道序**（``init_pwproj_tables`` 从
-        ``AtomicRadialFlattenedMapping`` 显式下行并驻留的 F 组通道表：l 升序 → 每 l 的 nrdl
-        个 irdl；绑定层按 F 组通道表校验，长度或行序不符 ``ValueError``）。
-        """
-        self._require_stress("stress_nonlocal", needs_pwproj=True)
-        return self._open_context().stress_nonlocal(
-            ik, occupation, angular_by_species, kb_overlap, int(kappa)
-        )
-
-    def stress_hartree(self, hartree_energy: float) -> tuple[object, NDArray[np.float64]]:
-        """② Hartree 全局项（``hartree_energy`` = E_H，Hartree）；返回 (status, stress_6[6])。"""
-        self._require_stress("stress_hartree")
-        return self._open_context().stress_hartree(hartree_energy)
-
-    def stress_xc(self, exchange_correlation_energy: float) -> tuple[object, NDArray[np.float64]]:
-        """③ XC(LDA) 全局项（``exchange_correlation_energy`` = E_xc）；返回 (status, stress_6[6])。"""
-        self._require_stress("stress_xc")
-        return self._open_context().stress_xc(exchange_correlation_energy)
-
-    def stress_local(
-        self, local_energy: float, kappa: int = 0
-    ) -> tuple[object, NDArray[np.float64]]:
-        """④ 局域赝势全局项（物种 ``kappa``，``local_energy`` = **E_loc,κ**）；返回 (status, 6)。
-
-        径向网格取 pwproj F 组（须 ``allocate_pwproj``；25d-3b）。
-        """
-        self._require_stress("stress_local", needs_pwproj=True)
-        return self._open_context().stress_local(local_energy, int(kappa))
-
-    def stress_nlcc(
-        self, nlcc_energy: float, kappa: int = 0
-    ) -> tuple[object, NDArray[np.float64]]:
-        """⑦ NLCC 芯密度全局项（实验性，物种 ``kappa``，``nlcc_energy`` = E_cc,κ）；返回 (status, 6)。
-
-        径向网格取 pwproj F 组（须 ``allocate_pwproj``；25d-3b）。
-        """
-        self._require_stress("stress_nlcc", needs_pwproj=True)
-        return self._open_context().stress_nlcc(nlcc_energy, int(kappa))
-
-    def stress_ewald(
-        self,
-        ewald_reciprocal_energy: float,
-        total_charge: float,
-        g_count: int,
-        pair_count: int,
-    ) -> tuple[object, NDArray[np.float64]]:
-        """⑥ Ewald 全局项；``g_count``/``pair_count`` 是本 rank 表实际填充条目数。"""
-        self._require_stress("stress_ewald")
-        return self._open_context().stress_ewald(
-            ewald_reciprocal_energy, total_charge, g_count, pair_count
-        )
 
     # ---- 标量访问器 ---------------------------------------------------------------
     @property
@@ -514,7 +504,7 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
     def map_density(self) -> object:
         return self._open_context().map_density()
 
-    # ---- 零拷贝驻留视图（threads 轨专属 affordance）-------------------------------
+    # ---- 零拷贝驻留视图（threads 轨专属 affordance；对外恒只读，ADR-0072 D5）-------
     def reciprocal(self) -> NDArray[np.float64]:
         return self._open_context().reciprocal()
 
@@ -633,155 +623,194 @@ class ThreadsSession(ExpressionOps, ThreadsStressOps, KbBlockOps, PwprojOps):
     def stress_valence_charge(self, kappa: int = 0) -> NDArray[np.float64]:
         return self._open_context().stress_valence_charge(int(kappa))
 
-    # ---- push 写点（ADR-0041 D7 seam：threads push = 零拷贝视图写，返回写入的视图）--------
+    # ---- push 写点（ADR-0041 D7 seam：threads push = 零拷贝内部写，返回只读视图）--------
     # 为什么有这一层：非热点原语（_staging/_reduce/_warmstart/_reference）原先直接
     # ``session.X(ik)[:] = values``；MPI 轨没有可写的远端视图，写必须是一次显式 push（scatterv）。
-    # 故写点统一成 ``session.push_X(ik, values)``：threads 的实现就是"取视图 + 整片赋值"，数值
-    # 逐位相同（F-SEAM 公式零改），调用侧只换形态不换公式。
+    # 故写点统一成 ``session.push_X(ik, values)``：threads 的实现就是"取内部写句柄 + 整片赋值"，
+    # 数值逐位相同（F-SEAM 公式零改），调用侧只换形态不换公式。对外访问器只读（ADR-0072 D5），
+    # 返回视图收口只读（写入已在 push 内完成）。
     def push_g_shifted(self, ik: int, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``g_shifted(ik)``（G+k 三元组），返回写入的视图。"""
-        return _write(self.g_shifted(ik), values)
+        """写 ``g_shifted(ik)``（G+k 三元组），返回只读视图。"""
+        return _write(self._writeable("g_shifted", ik), values)
 
     def push_kinetic(self, ik: int, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``kinetic(ik)``（|G+k|²/2），返回写入的视图。"""
-        return _write(self.kinetic(ik), values)
+        """写 ``kinetic(ik)``（|G+k|²/2），返回只读视图。"""
+        return _write(self._writeable("kinetic", ik), values)
 
     def push_vloc_form_factor(
         self, kappa: int, values: NDArray[np.complex128]
     ) -> NDArray[np.complex128]:
-        """写 ``vloc_form_factor(kappa)``（本地赝势形状因子），返回写入的视图。"""
-        return _write(self.vloc_form_factor(kappa), values)
+        """写 ``vloc_form_factor(kappa)``（本地赝势形状因子），返回只读视图。"""
+        return _write(self._writeable("vloc_form_factor", kappa), values)
 
     def push_core_form_factor(
         self, kappa: int, values: NDArray[np.complex128]
     ) -> NDArray[np.complex128]:
-        """写 ``core_form_factor(kappa)``（NLCC 芯形状因子），返回写入的视图。"""
-        return _write(self.core_form_factor(kappa), values)
+        """写 ``core_form_factor(kappa)``（NLCC 芯形状因子），返回只读视图。"""
+        return _write(self._writeable("core_form_factor", kappa), values)
 
     def push_rho_complex(self, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
-        """写 ``rho_complex()``（实空间密度 FFT 缓冲），返回写入的视图。"""
-        return _write(self.rho_complex(), values)
+        """写 ``rho_complex()``（实空间密度 FFT 缓冲），返回只读视图。"""
+        return _write(self._writeable("rho_complex"), values)
 
     def push_rho_grid(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``rho_grid()``（实空间价密度），返回写入的视图。"""
-        return _write(self.rho_grid(), values)
+        """写 ``rho_grid()``（实空间价密度），返回只读视图。"""
+        return _write(self._writeable("rho_grid"), values)
 
     def push_rho_g(self, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
-        """写 ``rho_g()``（倒空间价密度），返回写入的视图。"""
-        return _write(self.rho_g(), values)
+        """写 ``rho_g()``（倒空间价密度），返回只读视图。"""
+        return _write(self._writeable("rho_g"), values)
 
     def push_vh_g(self, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
-        """写 ``vh_g()``（Hartree 势 G 空间），返回写入的视图。"""
-        return _write(self.vh_g(), values)
+        """写 ``vh_g()``（Hartree 势 G 空间），返回只读视图；内容变化才 bump ``vh_version``。"""
+        view = _write(self._writeable("vh_g"), values)
+        note_potential_write(self, "vh", view)  # C7/ADR-0074 D5 写事件（同值重入不 bump）
+        return view
 
     def push_vloc_g(self, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
-        """写 ``vloc_g()``（本地赝势 G 空间），返回写入的视图。"""
-        return _write(self.vloc_g(), values)
+        """写 ``vloc_g()``（本地赝势 G 空间），返回只读视图；成功后记写点摘要。
+
+        写点记录消费既有 :func:`adm.session._vloc_lr.record_vloc_g_write`（小摘要、不存 npt
+        镜像；同值写仍付一次指纹扫描）。消费守卫 ``_vloc_g_fingerprint`` 两轨统一读该记录摘要
+        （wave-23/C6a 事件化，不再每 act 现算内容哈希）。
+        """
+        view = _write(self._writeable("vloc_g"), values)
+        record_vloc_g_write(self, view)
+        return view
 
     def push_vxc_grid(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``vxc_grid()``（XC 势实空间），返回写入的视图。"""
-        return _write(self.vxc_grid(), values)
+        """写 ``vxc_grid()``（XC 势实空间），返回只读视图；内容变化才 bump ``vxc_version``。"""
+        view = _write(self._writeable("vxc_grid"), values)
+        note_potential_write(self, "vxc", view)  # C7/ADR-0074 D5 写事件（impl 层，独立于 facade 代际）
+        return view
 
     def push_wfc(self, ik: int, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
-        """写 ``wfc(ik)``（front 波函数系数），返回写入的视图。"""
-        return _write(self.wfc(ik), values)
+        """写 ``wfc(ik)``（front 波函数系数），返回只读视图。"""
+        bump_wfc_version(self, int(ik))
+        return _write(self._writeable("wfc", ik), values)
 
     def push_evals(self, ik: int, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``evals(ik)``（本征值），返回写入的视图。"""
-        return _write(self.evals(ik), values)
+        """写 ``evals(ik)``（本征值），返回只读视图。"""
+        return _write(self._writeable("evals", ik), values)
 
     def push_positions(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``positions()``（原子位置 Bohr），返回写入的视图。"""
-        return _write(self.positions(), values)
+        """写 ``positions()``（原子位置 Bohr），返回只读视图；成功后记 positions 快照与版本。
+
+        写点记录沿 MPI 先例（``_mpi/session.py:573-576``）：3×natom copy 小快照
+        ``_positions_snapshot``（setup/clean/allocate_forces 作废）。事件化（wave-23/C6a）：
+        先与既有快照逐位比对，**内容变化才 bump** ``positions_version``（同值重入不误报、不 bump）。
+        """
+        view = _write(self._writeable("positions"), values)
+        snapshot = np.asarray(view, dtype=np.float64).reshape(-1).copy()
+        previous = self._positions_snapshot
+        if previous is None or not np.array_equal(snapshot, previous):
+            bump_positions_version(self)
+        self._positions_snapshot = snapshot
+        return view
 
     def push_charges(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``charges()``（逐原子价电荷），返回写入的视图。"""
-        return _write(self.charges(), values)
+        """写 ``charges()``（逐原子价电荷），返回只读视图。"""
+        return _write(self._writeable("charges"), values)
 
     # 应力 staging 写点（12 个；Ewald 三表写前 ``count`` 行，表尾留旧值即"未填充"）。
     def push_stress_g_cart(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``stress_g_cart()``（密度球内 G，Bohr⁻¹），返回写入的视图。"""
-        return _write(self.stress_g_cart(), values)
+        """写 ``stress_g_cart()``（密度球内 G，Bohr⁻¹），返回只读视图。"""
+        return _write(self._writeable("stress_g_cart"), values)
 
     def push_stress_g_squared(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``stress_g_squared()``（``|G|²``，Bohr⁻²），返回写入的视图。"""
-        return _write(self.stress_g_squared(), values)
+        """写 ``stress_g_squared()``（``|G|²``，Bohr⁻²），返回只读视图。"""
+        return _write(self._writeable("stress_g_squared"), values)
 
     def push_stress_structure_factor(
         self, values: NDArray[np.complex128], kappa: int = 0
     ) -> NDArray[np.complex128]:
-        """写 ``stress_structure_factor(kappa)``（单位权重 ``S_κ(G)``），返回写入的视图。"""
-        return _write(self.stress_structure_factor(kappa), values)
+        """写 ``stress_structure_factor(kappa)``（单位权重 ``S_κ(G)``），返回只读视图。"""
+        return _write(self._writeable("stress_structure_factor", kappa), values)
 
     def push_stress_vxc_g(self, values: NDArray[np.complex128]) -> NDArray[np.complex128]:
-        """写 ``stress_vxc_g()``（**纯** ``v_xc(G)``，NLCC 项自变量），返回写入的视图。"""
-        return _write(self.stress_vxc_g(), values)
+        """写 ``stress_vxc_g()``（**纯** ``v_xc(G)``，NLCC 项自变量），返回只读视图。"""
+        return _write(self._writeable("stress_vxc_g"), values)
 
     def push_stress_ewald_g_cart(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``stress_ewald_g_cart()`` 的前 ``len(values)`` 行（Ewald G 球），返回写入的视图。"""
-        view = self.stress_ewald_g_cart()
+        """写 ``stress_ewald_g_cart()`` 的前 ``len(values)`` 行（Ewald G 球），返回只读视图。"""
+        view = self._writeable("stress_ewald_g_cart")
         view[: values.shape[0]] = values
+        view.setflags(write=False)
         return view
 
     def push_stress_ewald_g_squared(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``stress_ewald_g_squared()`` 的前 ``len(values)`` 行，返回写入的视图。"""
-        view = self.stress_ewald_g_squared()
+        """写 ``stress_ewald_g_squared()`` 的前 ``len(values)`` 行，返回只读视图。"""
+        view = self._writeable("stress_ewald_g_squared")
         view[: values.size] = values
+        view.setflags(write=False)
         return view
 
     def push_stress_ewald_structure_factor(
         self, values: NDArray[np.complex128]
     ) -> NDArray[np.complex128]:
         """写 ``stress_ewald_structure_factor()`` 的前 ``len(values)`` 行（电荷权重 ``S_Z``）。"""
-        view = self.stress_ewald_structure_factor()
+        view = self._writeable("stress_ewald_structure_factor")
         view[: values.size] = values
+        view.setflags(write=False)
         return view
 
     def push_stress_pair_vectors(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``stress_pair_vectors()`` 的前 ``len(values)`` 行（Ewald pair 矢量），返回写入的视图。"""
-        view = self.stress_pair_vectors()
+        """写 ``stress_pair_vectors()`` 的前 ``len(values)`` 行（Ewald pair 矢量），返回只读视图。"""
+        view = self._writeable("stress_pair_vectors")
         view[: values.shape[0]] = values
+        view.setflags(write=False)
         return view
 
     def push_stress_pair_distances(self, values: NDArray[np.float64]) -> NDArray[np.float64]:
-        """写 ``stress_pair_distances()`` 的前 ``len(values)`` 行（pair 距离 r），返回写入的视图。"""
-        view = self.stress_pair_distances()
+        """写 ``stress_pair_distances()`` 的前 ``len(values)`` 行（pair 距离 r），返回只读视图。"""
+        view = self._writeable("stress_pair_distances")
         view[: values.size] = values
+        view.setflags(write=False)
         return view
 
     def push_stress_pair_charge_products(
         self, values: NDArray[np.float64]
     ) -> NDArray[np.float64]:
         """写 ``stress_pair_charge_products()`` 的前 ``len(values)`` 行（``Z_a·Z_b``）。"""
-        view = self.stress_pair_charge_products()
+        view = self._writeable("stress_pair_charge_products")
         view[: values.size] = values
+        view.setflags(write=False)
         return view
 
     def push_stress_local_radial(
         self, values: NDArray[np.float64], kappa: int = 0
     ) -> NDArray[np.float64]:
-        """写 ``stress_local_radial(kappa)``（物种 ``V_loc,κ(r)``，Hartree），返回写入的视图。"""
-        return _write(self.stress_local_radial(kappa), values)
+        """写 ``stress_local_radial(kappa)``（物种 ``V_loc,κ(r)``，Hartree），返回只读视图。"""
+        return _write(self._writeable("stress_local_radial", kappa), values)
 
     def push_stress_core_radial(
         self, values: NDArray[np.float64], kappa: int = 0
     ) -> NDArray[np.float64]:
-        """写 ``stress_core_radial(kappa)``（物种 NLCC **体**密度 ``ρ_c,κ(r)``），返回写入的视图。"""
-        return _write(self.stress_core_radial(kappa), values)
+        """写 ``stress_core_radial(kappa)``（物种 NLCC **体**密度 ``ρ_c,κ(r)``），返回只读视图。"""
+        return _write(self._writeable("stress_core_radial", kappa), values)
 
     def push_stress_positions(
         self, kappa: int, values: NDArray[np.float64]
     ) -> NDArray[np.float64]:
-        """写 ``stress_positions(kappa)``（物种原子子集 ``(natom_κ, 3)``，Bohr），返回写入的视图。"""
-        return _write(self.stress_positions(kappa), values)
+        """写 ``stress_positions(kappa)``（物种原子子集 ``(natom_κ, 3)``，Bohr），返回只读视图。"""
+        return _write(self._writeable("stress_positions", kappa), values)
 
     def push_stress_valence_charge(self, kappa: int, value: float) -> NDArray[np.float64]:
-        """写 ``stress_valence_charge(kappa)``（``Z_κ`` 标量槽，长 1），返回写入的视图。"""
-        view = self.stress_valence_charge(kappa)
+        """写 ``stress_valence_charge(kappa)``（``Z_κ`` 标量槽，长 1），返回只读视图。"""
+        view = self._writeable("stress_valence_charge", kappa)
         view[0] = float(value)
+        view.setflags(write=False)
         return view
 
     # ---- 内部 ---------------------------------------------------------------------
+    def _writeable(self, name: str, *args: Any) -> Any:
+        """内部写句柄：取 C++ 驻留槽的可写零拷贝视图（仅 push/``_expression_store`` 内部用）。
+
+        对外访问器（``self.<name>``）恒递出只读视图（ADR-0072 D5）；本 helper 是 threads 轨
+        内部写路径的单一入口（pybind ``writeable=True`` 关键字），不对外暴露。
+        """
+        return getattr(self._open_context(), name)(*args, writeable=True)
+
     def _open_context(self) -> Any:
         if self._closed:
             raise RuntimeError(_CLOSED_MESSAGE)
