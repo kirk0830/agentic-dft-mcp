@@ -21,7 +21,8 @@
   （如 ``w_base·p_A`` 或任意自定义点权），原语不读内部状态、不暗乘 ``r²`` 或体积。
   实场默认按 ``M(-R) = M(R)†`` 成对保证 Hermitian（``hermitian_pair=False`` 可关
   闭以获得纯逐键直接求积）；复场不做 Hermitian 投影。
-- 内存：逐块矩阵乘，不构造 ``(npts, n_orb, n_orb)`` 三维临时数组。
+- 内存：逐块矩阵乘，不构造 ``(npts, n_orb, n_orb)`` 三维临时数组；基函数只在截断半径
+  内的活动点子集求值，镜像缓存按 ``bra_shift`` 轮次释放，矩阵回积不求梯度。
 """
 
 from __future__ import annotations
@@ -30,7 +31,6 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 
 from adm.ao.blocks import calc_system_layout
-from adm.ao.neighbors import build_image_offsets
 from adm.scf.spherical_harmonic import calc_real_spherical_harmonic
 
 __all__ = [
@@ -105,7 +105,6 @@ def eval_ao_density_on_points(
     del spin_channel
     coords, cell = _validate_points_lattice(points, lattice)
     context = _make_context(bases, atom_basis, positions, cell)
-    cache: dict[tuple[int, tuple[int, int, int]], tuple[np.ndarray, np.ndarray]] = {}
     density = np.zeros(coords.shape[0], dtype=np.float64)
     grad_density = np.zeros((coords.shape[0], 3), dtype=np.float64)
     parsed = [
@@ -119,17 +118,26 @@ def eval_ao_density_on_points(
             raise ValueError(f"density block shape {block.shape} != {(size_i, size_j)}")
     bra_shifts = _bra_image_shifts(context, coords, [item[2] for item in parsed])
     for bra_shift in bra_shifts:
+        cache: dict[tuple[int, tuple[int, int, int]], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         for atom_i, atom_j, offset, block in parsed:
-            phi_i, dphi_i = _cached_atom(context, cache, atom_i, bra_shift, coords)
-            if not np.any(phi_i):
+            active_i, phi_i, dphi_i = _cached_atom(
+                context, cache, atom_i, bra_shift, coords, need_grad=True
+            )
+            if phi_i is None:
                 continue
             ket_shift = _add_offset(bra_shift, offset)
-            phi_j, dphi_j = _cached_atom(context, cache, atom_j, ket_shift, coords)
-            prod = phi_i @ block
-            density += np.einsum("gb,gb->g", prod, phi_j).real
-            grad_prod = np.matmul(dphi_i.swapaxes(1, 2), block)
-            grad_density += np.einsum("gkb,gb->gk", grad_prod, phi_j).real
-            grad_density += np.einsum("gb,gbk->gk", prod, dphi_j).real
+            active_j, phi_j, dphi_j = _cached_atom(
+                context, cache, atom_j, ket_shift, coords, need_grad=True
+            )
+            if phi_j is None:
+                continue
+            common, row_i, row_j = _common_rows(active_i, active_j)
+            phi_i_sub, phi_j_sub = phi_i[row_i], phi_j[row_j]
+            prod = phi_i_sub @ block
+            density[common] += np.einsum("gb,gb->g", prod, phi_j_sub).real
+            grad_prod = np.matmul(dphi_i[row_i].swapaxes(1, 2), block)
+            grad_density[common] += np.einsum("gkb,gb->gk", grad_prod, phi_j_sub).real
+            grad_density[common] += np.einsum("gb,gbk->gk", prod, dphi_j[row_j]).real
     return density, grad_density
 
 
@@ -186,7 +194,6 @@ def integrate_field_matrix_blocks(
             if offset not in allowed:
                 raise ValueError(f"block key offset {offset} absent from offsets_R")
     weighted = weights * field
-    cache: dict[tuple[int, tuple[int, int, int]], tuple[np.ndarray, np.ndarray]] = {}
     blocks: dict[tuple[int, int, tuple[int, int, int]], np.ndarray] = {
         key: np.zeros(
             (
@@ -199,25 +206,33 @@ def integrate_field_matrix_blocks(
     }
     bra_shifts = _bra_image_shifts(context, coords, [key[2] for key in keys])
     for bra_shift in bra_shifts:
+        cache: dict[tuple[int, tuple[int, int, int]], tuple[np.ndarray, np.ndarray | None, None]] = {}
         for atom_i, atom_j, offset in keys:
-            phi_i, _ = _cached_atom(context, cache, atom_i, bra_shift, coords)
-            if not np.any(phi_i):
+            active_i, phi_i, _ = _cached_atom(context, cache, atom_i, bra_shift, coords, need_grad=False)
+            if phi_i is None:
                 continue
-            phi_j, _ = _cached_atom(
-                context, cache, atom_j, _add_offset(bra_shift, offset), coords
+            active_j, phi_j, _ = _cached_atom(
+                context, cache, atom_j, _add_offset(bra_shift, offset), coords, need_grad=False
             )
-            blocks[(atom_i, atom_j, offset)] += (phi_i.conj() * weighted[:, None]).T @ phi_j
+            if phi_j is None:
+                continue
+            common, row_i, row_j = _common_rows(active_i, active_j)
+            blocks[(atom_i, atom_j, offset)] += (phi_i[row_i].conj() * weighted[common, None]).T @ phi_j[row_j]
     if hermitian_pair and np.isrealobj(field) and np.isrealobj(weights):
+        cache = {}
         for atom_i, atom_j, offset in list(blocks):
             partner = (atom_j, atom_i, tuple(-value for value in offset))
             key = (atom_i, atom_j, offset)
             if partner not in blocks:
-                phi_i, _ = _cached_atom(context, cache, atom_j, (0, 0, 0), coords)
-                phi_j, _ = _cached_atom(context, cache, atom_i, partner[2], coords)
-                blocks[partner] = (phi_i * weighted[:, None]).T @ phi_j
+                active_i, phi_i, _ = _cached_atom(context, cache, atom_j, (0, 0, 0), coords, need_grad=False)
+                active_j, phi_j, _ = _cached_atom(context, cache, atom_i, partner[2], coords, need_grad=False)
+                if phi_i is not None and phi_j is not None:
+                    common, row_i, row_j = _common_rows(active_i, active_j)
+                    blocks[partner] = (phi_i[row_i] * weighted[common, None]).T @ phi_j[row_j]
+                else:
+                    blocks[partner] = np.zeros_like(blocks[key])
             averaged = 0.5 * (blocks[key] + blocks[partner].conj().T)
-            blocks[key] = averaged
-            blocks[partner] = averaged.conj().T
+            blocks[key], blocks[partner] = averaged, averaged.conj().T
     return blocks
 
 
@@ -277,13 +292,18 @@ def _make_context(
 
 
 def _eval_atom(
-    context: dict, atom: int, displacements: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
+    context: dict,
+    atom: int,
+    displacements: np.ndarray,
+    *,
+    need_grad: bool = True,
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """在给定位移点上求 ``φ``（及按需 ``∇φ``）；``need_grad=False`` 不分配梯度表。"""
     basis_index = int(context["atom_basis"][atom])
     n_points = displacements.shape[0]
     n_func = int(context["atom_offsets"][atom + 1] - context["atom_offsets"][atom])
     phi = np.empty((n_points, n_func), dtype=np.float64)
-    dphi = np.empty((n_points, n_func, 3), dtype=np.float64)
+    dphi = np.empty((n_points, n_func, 3), dtype=np.float64) if need_grad else None
     radii = np.linalg.norm(displacements, axis=1)
     safe_r = np.where(radii > _ZERO_GUARD, radii, 1.0)
     unit = np.divide(displacements, safe_r[:, None])
@@ -291,53 +311,81 @@ def _eval_atom(
     angular_list = context["orbital_l"][basis_index]
     function_starts = context["function_starts"][basis_index]
     radial_offset = context["radial_offsets"][basis_index]
-    harmonic_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    harmonic_cache: dict[int, tuple[np.ndarray, np.ndarray | None]] = {}
     for angular in set(angular_list):
-        values = []
-        gradients = []
+        values, gradients = [], [] if need_grad else None
         for magnetic in range(-angular, angular + 1):
-            value, gradient = _harmonic_gradient(angular, magnetic, displacements)
+            if need_grad:
+                value, gradient = _harmonic_gradient(angular, magnetic, displacements)
+                gradients.append(gradient)
+            else:
+                value = _harmonic_value(angular, magnetic, displacements)
             values.append(value)
-            gradients.append(gradient)
-        harmonic_cache[angular] = (np.stack(values, axis=1), np.stack(gradients, axis=1))
+        harmonic_cache[angular] = (
+            np.stack(values, axis=1),
+            np.stack(gradients, axis=1) if need_grad else None,
+        )
     for orbital_index, angular in enumerate(angular_list):
         spline, derivative, first_r, first_val, first_deriv, limit = context["evaluators"][
             radial_offset + orbital_index
         ]
         radial = np.asarray(spline(safe_r), dtype=np.float64)
-        radial_deriv = np.asarray(derivative(safe_r), dtype=np.float64)
         if first_r > 0.0:
             radial = np.where(radii < first_r, first_val, radial)
-            radial_deriv = np.where(radii < first_r, first_deriv, radial_deriv)
         radial = np.nan_to_num(radial, nan=0.0)
-        radial_deriv = np.nan_to_num(radial_deriv, nan=0.0)
         outside = radii > limit
         radial[outside] = 0.0
-        radial_deriv[outside] = 0.0
         harmonic, harmonic_grad = harmonic_cache[angular]
         start = function_starts[orbital_index]
         end = start + 2 * angular + 1
         phi[:, start:end] = radial[:, None] * harmonic
-        dphi[:, start:end, :] = (
-            radial_deriv[:, None, None] * harmonic[:, :, None] * unit[:, None, :]
-            + radial[:, None, None] * harmonic_grad
-        )
+        if need_grad:
+            radial_deriv = np.asarray(derivative(safe_r), dtype=np.float64)
+            if first_r > 0.0:
+                radial_deriv = np.where(radii < first_r, first_deriv, radial_deriv)
+            radial_deriv = np.nan_to_num(radial_deriv, nan=0.0)
+            radial_deriv[outside] = 0.0
+            dphi[:, start:end, :] = (
+                radial_deriv[:, None, None] * harmonic[:, :, None] * unit[:, None, :]
+                + radial[:, None, None] * harmonic_grad
+            )
     return phi, dphi
+
+
+def _atom_limit(context: dict, atom: int) -> float:
+    """返回该原子轨道严格非零所需的距离上界 ``min(rcut, grid[-1])``（含端点）。"""
+    radial_offset = int(context["radial_offsets"][int(context["atom_basis"][atom])])
+    return float(context["evaluators"][radial_offset][5])
 
 
 def _cached_atom(
     context: dict,
-    cache: dict[tuple[int, tuple[int, int, int]], tuple[np.ndarray, np.ndarray]],
+    cache: dict,
     atom: int,
     offset: tuple[int, int, int],
     points: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
+    *,
+    need_grad: bool = True,
+) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
+    """缓存单个镜像的 ``(活动点索引, phi, dphi)``；无活动点时 ``phi=None``。"""
     cache_key = (atom, offset)
     if cache_key not in cache:
         shift = np.asarray(offset, dtype=np.float64) @ context["cell"]
         disp = points - context["positions"][atom] - shift
-        cache[cache_key] = _eval_atom(context, atom, disp)
+        radii = np.linalg.norm(disp, axis=1)
+        active = np.flatnonzero(radii <= _atom_limit(context, atom))
+        if active.size == 0:
+            cache[cache_key] = (active, None, None)
+        else:
+            phi, dphi = _eval_atom(context, atom, disp[active], need_grad=need_grad)
+            cache[cache_key] = (active, phi, dphi)
     return cache[cache_key]
+
+
+def _common_rows(active_i: np.ndarray, active_j: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """两个已排序活动点索引集的交集，以及各自在局部 ``phi`` 中的行号。"""
+    common = np.intersect1d(active_i, active_j, assume_unique=True)
+    return common, np.searchsorted(active_i, common), np.searchsorted(active_j, common)
 
 
 def _validate_points_lattice(
@@ -382,15 +430,19 @@ def _bra_image_shifts(
     cell = context["cell"]
     if np.all(cell == 0.0):
         return [(0, 0, 0)]
+    inv_cell = np.linalg.inv(cell)
+    spacings = 1.0 / np.linalg.norm(inv_cell, axis=0)
     candidates: set[tuple[int, int, int]] = set()
     for atom in range(context["natom"]):
-        basis_index = int(context["atom_basis"][atom])
-        rcut = float(context["basis_rcuts"][basis_index])
-        radii = np.linalg.norm(points - context["positions"][atom], axis=1)
-        span = float(radii.max()) + rcut
-        for shift in build_image_offsets(cell, span):
-            shifted = np.linalg.norm(points - shift.astype(np.float64) @ cell - context["positions"][atom], axis=1)
-            if shifted.min() < rcut:
+        rcut = float(context["basis_rcuts"][int(context["atom_basis"][atom])])
+        frac = (points - context["positions"][atom]) @ inv_cell.T
+        margin = rcut / spacings
+        lower = np.floor(frac.min(axis=0) - margin).astype(np.int64)
+        upper = np.ceil(frac.max(axis=0) + margin).astype(np.int64)
+        axes = [np.arange(lower[axis], upper[axis] + 1) for axis in range(3)]
+        for shift in np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3):
+            disp = (frac - shift) @ cell
+            if float(np.min(np.einsum("ij,ij->i", disp, disp))) < rcut * rcut:
                 candidates.add(tuple(int(value) for value in shift))
     return sorted(candidates)
 
@@ -417,6 +469,40 @@ def _image_shifts(image_shell: int, cell: np.ndarray | None) -> np.ndarray:
         axis=-1,
     ).reshape(-1, 3)
     return grid.astype(np.float64) @ cell
+
+
+def _harmonic_value(angular: int, magnetic: int, vectors: np.ndarray) -> np.ndarray:
+    """实球谐 ``y_lm(r̂)`` 的值（与 :func:`_harmonic_gradient` 的值列同式，不分配 jet）。"""
+    coords = np.asarray(vectors, dtype=np.float64)
+    radii = np.linalg.norm(coords, axis=1)
+    safe_r = np.where(radii > _ZERO_GUARD, radii, 1.0)
+    cos_theta = np.divide(coords[:, 2], safe_r)
+    sin_theta = np.sqrt(np.maximum(1.0 - cos_theta * cos_theta, 0.0))
+    azimuth = abs(magnetic) * np.arctan2(coords[:, 1], coords[:, 0])
+    trig = np.cos(azimuth) if magnetic >= 0 else np.sin(azimuth)
+    order = abs(magnetic)
+    legendre = _legendre_value(order, angular, cos_theta, sin_theta)
+    total = (legendre * trig) * _harmonic_norm(angular, magnetic, order)
+    total[radii <= _ZERO_GUARD] = 0.0
+    return total
+
+
+def _legendre_value(order: int, degree: int, cos_theta: np.ndarray, sin_theta: np.ndarray) -> np.ndarray:
+    """``P_l^m(cosθ)`` 的值（与 :func:`_dual_legendre` 的值列同递推）。"""
+    double_factorial = 1.0
+    for factor in range(1, order + 1):
+        double_factorial *= 2.0 * factor - 1.0
+    previous = (sin_theta**order) * double_factorial
+    if degree == order:
+        return previous
+    current = (cos_theta * previous) * (2.0 * order + 1.0)
+    if degree == order + 1:
+        return current
+    for level in range(order + 2, degree + 1):
+        first = (cos_theta * current) * (2.0 * level - 1.0)
+        following = (first - previous * (level + order - 1.0)) / (level - order)
+        previous, current = current, following
+    return current
 
 
 def _harmonic_gradient(angular: int, magnetic: int, vectors: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
