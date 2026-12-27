@@ -74,7 +74,7 @@ std::vector<int> parse_channel_angular(const py::handle& object) {
     if (object.is_none()) {
         return angular;
     }
-    for (const py::handle item : py::reinterpret_borrow<py::sequence>(object)) {
+    for (const py::handle& item : py::reinterpret_borrow<py::sequence>(object)) {
         if (!py::isinstance<py::int_>(item)) {
             throw py::type_error("channel_angular 须为整数列表（每通道 l ≥ 0）");
         }
