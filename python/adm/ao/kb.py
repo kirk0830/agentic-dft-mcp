@@ -1,15 +1,13 @@
 """AO KB 非局域矩阵原语：β 投影子径向恢复、交叉双中心表、``V_kb`` 块与解析位置导数。
 
 物理/布局契约（ADR-0087 第一部分、ADR-0088 D3/D5/D6）
-    - UPF ``nonlocal.beta[i].radial`` 存 ``r·β(r)``（Bohr，不归一化、不加 taper），
-      ``cutoff_radius`` 为逐投影子自带截断；``nonlocal.dij`` 已是 **Ha**。
-    - 耦合严格对齐 :mod:`adm.scf.kb` (``python/adm/scf/kb.py:111-136``)：``dij[i,j]``
-      仅耦合**相同 l** 的 β 通道、对 m 对角。
+    - UPF ``beta[i].radial`` 存 ``r·β(r)``（不归一化、不加 taper），``cutoff_radius`` 逐投影子自带；
+      ``nonlocal.dij`` 已是 **Ha**，耦合严格对齐 :mod:`adm.scf.kb` (``scf/kb.py:111-136``)：
+      仅同 l 的 β 通道、对 m 对角。
     - ``P_{μ i}(A; R) = ⟨χ_μ^{(0)} | β_i^{A+R}⟩`` 用 ``"kb_overlap"`` 交叉表（``p=0`` 重叠核），
-      复用 :func:`adm.ao.radial.calc_radial_fourier` 与
-      :func:`adm.ao.two_center.build_table_from_radials`，不另写第二套变换/样条。
-    - ``V_kb(k) = Σ_{A∈原胞} P^A(k) D_A P^A(k)†``（+ik·R 由 :func:`adm.ao.blocks.fold_to_k`
-      提供），**Ha**，无自旋因子；实空间块按共享投影子中心 ``A+L`` 的二阶团 ``L_A×L_A`` 枚举。
+      复用 :func:`adm.ao.radial.calc_radial_fourier` 与 :func:`adm.ao.two_center.build_table_from_radials`。
+    - ``V_kb(k) = Σ_A P^A(k) D_A P^A(k)†``（+ik·R 由 :func:`adm.ao.blocks.fold_to_k` 提供），
+      **Ha**、无自旋因子；实空间块按共享投影中心 ``A+L`` 的二阶团 ``L_A×L_A`` 枚举。
     - ``M_{μν} = ⟨χ_μ|Ô|χ_ν⟩``：行 bra、列 ket；实球谐 m 升序 ``−l..+l``；
       ``V_kb(−R) = V_kb(R)†``（块级）、``V_kb(k)† = V_kb(k)``。
 """
@@ -258,11 +256,9 @@ def _prepare_kb(
     max_l_beta = 0
     right_offsets = projector_table.right_basis_offsets
     for name, beta_list in projector_meta.items():
-        beta_base = (
-            right_offsets[species_order.index(name)]
-            if right_offsets is not None and len(right_offsets) == len(species_order)
-            else 0
-        )
+        beta_base = 0
+        if right_offsets is not None and len(right_offsets) == len(species_order):
+            beta_base = right_offsets[species_order.index(name)]
         if not beta_list:
             raise ValueError(f"projector_meta[{name!r}] is empty")
         l_list = [int(entry[1]) for entry in beta_list]
@@ -333,24 +329,10 @@ def _prepare_kb(
             (int(second[pair_index]), tuple(int(v) for v in offsets[pair_index]))
         )
     return _KbContext(
-        coords=coords,
-        cell=cell,
-        mapping=mapping,
-        bases=basis_list,
-        atom_offsets=atom_offsets,
-        group_cache=group_cache,
-        gaunt=gaunt,
-        projector_meta=projector_meta,
-        dij_by_species=dij_by_species,
-        species_of_atom=species,
-        beta_groups=beta_groups,
-        dij_blocks=dij_blocks,
-        beta_cutoffs=beta_cutoffs,
-        beta_l=beta_l,
-        beta_func_starts=beta_starts,
-        cutoffs=cutoffs,
-        candidate_pairs=candidate_pairs,
-        projector_pairs_by_atom=projector_pairs_by_atom,
+        coords, cell, mapping, basis_list, atom_offsets, group_cache, gaunt,
+        projector_meta, dij_by_species, species, beta_groups, dij_blocks,
+        beta_cutoffs, beta_l, beta_starts, cutoffs, candidate_pairs,
+        projector_pairs_by_atom,
     )
 
 
@@ -474,7 +456,7 @@ def assemble_kb_matrix_blocks(
     """装配实空间 ``V_kb(R)`` 稀疏块（可直接喂 :func:`adm.ao.blocks.fold_to_k`）。
 
     按共享投影子中心 ``A+L`` 的二阶团 ``L_A×L_A`` 枚举（**不复用** ``S`` 的非零键）；
-    返回 ``{(atom_i, atom_j, (ox,oy,oz)): (n_i, n_j)}``，Ha、实矩阵、无自旋因子。
+    返回 ``{(i, j, (ox,oy,oz)): (n_i, n_j)}``，Ha、实矩阵、无自旋因子。
     """
     context = _prepare_kb(
         bases, atom_basis, positions, lattice, projector_table,
