@@ -15,6 +15,8 @@
     :mod:`adm.ao.neighbors`  周期镜像近邻表（``cKDTree`` wrapper）
     :mod:`adm.ao.blocks`      ``(I,J,R)`` 稠密块装配 + k 折叠（元素级 CSR）
     :mod:`adm.ao.potential`   球求积势矩阵元 ``⟨φ_μ|V|φ_ν⟩``（球格点缓存 + 场插值上球）
+    :mod:`adm.ao.co_point_set` 共动球格点点集（T044）与周期 Becke 划分及解析位置导数
+    :mod:`adm.ao.point_quadrature` 任意点集基函数/密度/解析梯度与算符中立矩阵元回积
     :mod:`adm.ao.rho`         AO 密度矩阵 ``AoDensityMatrix`` + 辅助网格直评 ``ρ(r)``
     :mod:`adm.ao.energy`      ``ρ→V_H→V_total(r)`` 接线 + ``run`` 口径能量分项（Hartree 边界）
     :mod:`adm.ao.sparse`      ``AoCsrMatrix``（T037）元素级 CSR + matvec + ``LinearOperator``
@@ -116,6 +118,18 @@ from .derivatives import (
     calc_pair_block_vector_gradient,
     calc_solid_harmonic_gradient,
 )
+from .co_point_set import (
+    AoCoMovingPointSet,
+    build_ao_co_moving_point_set,
+    calc_becke_partition,
+    calc_becke_partition_weighted_derivative,
+    co_moving_points,
+)
+from .point_quadrature import (
+    eval_ao_basis_on_points,
+    eval_ao_density_on_points,
+    integrate_field_matrix_blocks,
+)
 
 __all__ = [
     "LEBEDEV_ORDERS",
@@ -186,4 +200,12 @@ __all__ = [
     "calc_rydberg_field",
     "calc_kinetic_energy",
     "assemble_energy_terms",
+    "AoCoMovingPointSet",
+    "build_ao_co_moving_point_set",
+    "co_moving_points",
+    "calc_becke_partition",
+    "calc_becke_partition_weighted_derivative",
+    "eval_ao_basis_on_points",
+    "eval_ao_density_on_points",
+    "integrate_field_matrix_blocks",
 ]
