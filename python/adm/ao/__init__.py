@@ -17,6 +17,7 @@
     :mod:`adm.ao.potential`   球求积势矩阵元 ``⟨φ_μ|V|φ_ν⟩``（球格点缓存 + 场插值上球）
     :mod:`adm.ao.co_point_set` 共动球格点点集（T044）与周期 Becke 划分及解析位置导数
     :mod:`adm.ao.point_quadrature` 任意点集基函数/密度/解析梯度与算符中立矩阵元回积
+    :mod:`adm.ao.vloc`          局域势点值与矩阵块薄组合（消费 U1 统一 vloc_lr 链）
     :mod:`adm.ao.rho`         AO 密度矩阵 ``AoDensityMatrix`` + 辅助网格直评 ``ρ(r)``
     :mod:`adm.ao.energy`      ``ρ→V_H→V_total(r)`` 接线 + ``run`` 口径能量分项（Hartree 边界）
     :mod:`adm.ao.sparse`      ``AoCsrMatrix``（T037）元素级 CSR + matvec + ``LinearOperator``
@@ -130,6 +131,11 @@ from .point_quadrature import (
     eval_ao_density_on_points,
     integrate_field_matrix_blocks,
 )
+from .vloc import (
+    assemble_vloc_k_blocks,
+    assemble_vloc_matrix_blocks,
+    eval_vloc_on_points,
+)
 
 __all__ = [
     "LEBEDEV_ORDERS",
@@ -208,4 +214,7 @@ __all__ = [
     "eval_ao_basis_on_points",
     "eval_ao_density_on_points",
     "integrate_field_matrix_blocks",
+    "eval_vloc_on_points",
+    "assemble_vloc_matrix_blocks",
+    "assemble_vloc_k_blocks",
 ]
