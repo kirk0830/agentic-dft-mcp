@@ -124,6 +124,7 @@ from .co_point_set import (
     build_ao_co_moving_point_set,
     calc_becke_partition,
     calc_becke_partition_weighted_derivative,
+    calc_co_moving_quadrature_weights,
     co_moving_points,
 )
 from .point_quadrature import (
@@ -211,6 +212,7 @@ __all__ = [
     "co_moving_points",
     "calc_becke_partition",
     "calc_becke_partition_weighted_derivative",
+    "calc_co_moving_quadrature_weights",
     "eval_ao_basis_on_points",
     "eval_ao_density_on_points",
     "integrate_field_matrix_blocks",

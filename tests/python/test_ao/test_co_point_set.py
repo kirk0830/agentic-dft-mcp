@@ -176,3 +176,111 @@ def test_invalid_arguments_raise_value_error():
         calc_becke_partition_weighted_derivative(points, np.ones((5, 3)), positions, cell)
     with pytest.raises(ValueError, match="lattice"):
         calc_becke_partition(points, positions, np.zeros((3, 3)))
+
+
+def test_pruning_branch_exact_bound_and_chunk_invariance(monkeypatch):
+    """强制进入剪枝路径：严格误差界、chunk_size 不变性与行和归一。"""
+    import adm.ao.co_point_set as cps
+
+    cell = np.diag([14.0, 14.0, 14.0])
+    positions = np.array([[2.0, 3.0, 3.0], [9.0, 7.0, 5.0]])
+    rng = np.random.default_rng(1120)
+    points = rng.uniform(-3.0, 3.0, size=(28, 3)) + positions[0]
+    point_set = build_ao_co_moving_point_set(np.array([5.0, 5.0]), 6, 3)
+    counts = {"pruned": 0}
+    orig = cps._row_candidates
+
+    def counted(dist_full, geometry):
+        order, m_cnt, prune_row, log_u_near = orig(dist_full, geometry)
+        counts["pruned"] += int(np.count_nonzero(prune_row))
+        return order, m_cnt, prune_row, log_u_near
+
+    monkeypatch.setattr(cps, "_row_candidates", counted)
+    p_prune = calc_becke_partition(points, positions, cell, s=4.0, image_shell=3, prune_tol=1e-8)
+    assert counts["pruned"] > 0  # 确认真的触发剪枝分支，而非回退全量
+    p_exact = calc_becke_partition(points, positions, cell, s=4.0, image_shell=3, prune_tol=1e-15)
+    assert np.max(np.abs(p_prune - p_exact)) <= 10.0 * 1e-8
+    assert np.max(np.abs(p_prune.sum(axis=1) - 1.0)) < 1e-14
+    w_prune = cps.calc_co_moving_quadrature_weights(
+        point_set, positions, lattice=cell, image_shell=3, s=4.0, prune_tol=1e-8
+    )
+    w_exact = cps.calc_co_moving_quadrature_weights(
+        point_set, positions, lattice=cell, image_shell=3, s=4.0, prune_tol=1e-15
+    )
+    assert np.allclose(w_prune, w_exact, atol=1e-7, rtol=1e-5)
+    p_small = calc_becke_partition(
+        points, positions, cell, s=4.0, image_shell=3, chunk_size=7, prune_tol=1e-8
+    )
+    p_large = calc_becke_partition(
+        points, positions, cell, s=4.0, image_shell=3, chunk_size=4096, prune_tol=1e-8
+    )
+    assert np.allclose(p_small, p_large, atol=1e-13, rtol=0.0)
+    w_small = cps.calc_co_moving_quadrature_weights(
+        point_set, positions, lattice=cell, image_shell=3, s=4.0, chunk_size=7, prune_tol=1e-8
+    )
+    w_large = cps.calc_co_moving_quadrature_weights(
+        point_set, positions, lattice=cell, image_shell=3, s=4.0, chunk_size=4096, prune_tol=1e-8
+    )
+    assert np.allclose(w_small, w_large, atol=1e-13, rtol=0.0)
+
+
+def test_large_image_shell_memory_bounded():
+    """image_shell=6（n_img=4394）下 Python 堆峰值 <256 MB，无全局 inv_r/unit_bc 表。"""
+    import tracemalloc
+
+    cell = np.diag([14.0, 14.0, 14.0])
+    positions = np.array([[2.0, 3.0, 3.0], [9.0, 7.0, 5.0]])
+    points = np.array([[3.0, 4.0, 3.5], [8.0, 6.0, 5.5], [2.0, 3.0, 9.0]])
+    tracemalloc.start()
+    try:
+        p = calc_becke_partition(points, positions, cell, image_shell=6)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    print(f"LARGE_SHELL_PEAK {peak / 1e6:.1f}MB")
+    assert peak < 256 * 1e6
+    assert np.max(np.abs(p.sum(axis=1) - 1.0)) < 1e-14
+
+
+def test_overlapping_spheres_volume_normalization():
+    """重叠球小胞上共动单胞点权回积常数场逼近 Ω（旧折叠列配方会数倍过计）。"""
+    from adm.ao import calc_co_moving_quadrature_weights
+
+    cell = np.diag([14.0, 14.0, 14.0])
+    positions = np.array([[2.0, 3.0, 3.0], [9.0, 7.0, 5.0]])
+    omega = float(abs(np.linalg.det(cell)))
+    # 球半径 8 > 最近邻半距 4.15（球显著重叠）；s=2/radius=8/image_shell=5 覆盖非紧支撑尾，
+    # radial=40/angular=23 使径向求积分辨划分边界，使体积归一误差压到 1e-3 内。
+    point_set = build_ao_co_moving_point_set(np.array([8.0, 8.0]), 40, 23)
+    weights = calc_co_moving_quadrature_weights(
+        point_set, positions, lattice=cell, image_shell=5, s=2.0
+    )
+    error = abs(float(np.sum(weights)) - omega) / omega
+    print(f"OVERLAP_VOLUME_ERROR {error:.6e}")
+    assert error < 1e-3
+
+
+def test_co_moving_quadrature_weights_validation_and_export():
+    """公开接口导出与非法参数可恢复 ValueError。"""
+    import dataclasses
+
+    from adm.ao import calc_co_moving_quadrature_weights
+
+    point_set = build_ao_co_moving_point_set(np.array([3.0, 3.0]), 5, 3)
+    positions = np.array([[0.0, 0.0, 0.0], [4.0, 1.0, 0.5]])
+    cell = np.eye(3) * 12.0
+    weights = calc_co_moving_quadrature_weights(point_set, positions, lattice=cell, image_shell=2)
+    assert weights.shape == (point_set.base_weights.shape[0],)
+    for bad_shell in (-1, 1.5, True):
+        with pytest.raises(ValueError, match="image_shell"):
+            calc_co_moving_quadrature_weights(point_set, positions, lattice=cell, image_shell=bad_shell)
+    for bad_s in (0.0, -1.0, float("nan")):
+        with pytest.raises(ValueError, match="s must"):
+            calc_co_moving_quadrature_weights(point_set, positions, lattice=cell, image_shell=2, s=bad_s)
+    with pytest.raises(ValueError, match="partition"):
+        calc_co_moving_quadrature_weights(
+            dataclasses.replace(point_set, partition="other"), positions, lattice=cell, image_shell=2
+        )
+    for bad_cell in (np.zeros((3, 3)), np.eye(2)):
+        with pytest.raises(ValueError, match="lattice"):
+            calc_co_moving_quadrature_weights(point_set, positions, lattice=bad_cell, image_shell=2)

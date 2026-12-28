@@ -18,7 +18,7 @@ from adm.ao.blocks import (
 )
 from adm.ao.co_point_set import (
     build_ao_co_moving_point_set,
-    calc_becke_partition,
+    calc_co_moving_quadrature_weights,
     co_moving_points,
 )
 from adm.ao.neighbors import build_image_offsets, build_neighbor_pairs
@@ -98,10 +98,18 @@ def ao_model(tmp_path_factory):
     }
 
 
-def _effective_weights(point_set, positions, image_shell=2):
-    points = co_moving_points(point_set, positions)
-    partition = calc_becke_partition(points, positions, CELL, image_shell=image_shell)
-    return points, point_set.base_weights * partition[np.arange(partition.shape[0]), point_set.center_of_point]
+def _effective_weights(point_set, positions, *, image_shell=5, s=2.0):
+    """共动单胞积分点权 W = w_base·p_{(center(g),0)}（旧折叠列 Q_a 配方已废）。
+
+    外扩球半径由调用方 build_ao_co_moving_point_set 显式传入以覆盖非紧支撑 Becke 尾；
+    s=4 加速尾部衰减，image_shell=4 保证镜像截断误差远小于物理容差。
+    """
+    return (
+        co_moving_points(point_set, positions),
+        calc_co_moving_quadrature_weights(
+            point_set, positions, lattice=CELL, image_shell=image_shell, s=s
+        ),
+    )
 
 
 def test_basis_values_and_analytic_gradient_fd():
@@ -152,7 +160,7 @@ def test_basis_values_and_analytic_gradient_fd():
 def test_overlap_grid_vs_two_center(ao_model, radial_order, angular_order, tolerance):
     """球格点+划分权重回积 S(R) 与 AO-P02 无格点双中心 S(R) 交叉对拍。"""
     point_set = build_ao_co_moving_point_set(
-        np.array([RCUT, RCUT]), radial_order=radial_order, angular_order=angular_order
+        np.array([8.0, 8.0]), radial_order=radial_order, angular_order=angular_order
     )
     points, weights = _effective_weights(point_set, POSITIONS)
     s_grid = integrate_field_matrix_blocks(
@@ -185,7 +193,7 @@ def test_electron_number_density_phase_and_periodicity(ao_model):
     assert abs(ne_trace - 4.0) < 1e-12
     for radial_order, angular_order, tolerance in [(25, 11, 1e-4), (45, 17, 1e-5)]:
         point_set = build_ao_co_moving_point_set(
-            np.array([RCUT, RCUT]), radial_order=radial_order, angular_order=angular_order
+            np.array([8.0, 8.0]), radial_order=radial_order, angular_order=angular_order
         )
         points, weights = _effective_weights(point_set, POSITIONS)
         density, _ = eval_ao_density_on_points(

@@ -33,7 +33,7 @@ from adm import _core  # noqa: E402
 from adm.ao import (  # noqa: E402
     assemble_vloc_k_blocks,
     assemble_vloc_matrix_blocks,
-    calc_becke_partition,
+    calc_co_moving_quadrature_weights,
     calc_system_layout,
     eval_ao_basis_on_points,
     eval_vloc_on_points,
@@ -77,7 +77,7 @@ PTS = np.array(
     dtype=np.float64,
 )
 G_CUTS = (3.0, 4.5, 6.0, 8.0)
-IMAGE_SHELL = 4  # 实测 shell 4→5 的 Becke p 最大差 2.22e-16（radii=3.5, cell=12）
+IMAGE_SHELL = 5  # s=2/radius=3 下 shell 5→6 的单镜像权漂移 3.8e-14（4→5 仍 4.5e-11）
 
 
 def _g_list(cut: float, lattice: float = A_SMALL) -> np.ndarray:
@@ -222,9 +222,9 @@ def test_point_potential_convergence_two_tracks_two_methods(analytic_and_upf) ->
 
 def _becke_weights(
     radial_order: int, angular_order: int, positions: np.ndarray, cell: float,
-    *, radius: float = 3.0, check_convergence: bool = False,
+    *, radius: float = 3.0, s: float = 2.0, check_convergence: bool = False,
 ):
-    """AO-P03 共动点集 + 自收敛 Becke 划分（显式 image_shell）。"""
+    """AO-P03 共动点集 + 共动单胞积分点权（外扩球覆盖 Becke 非紧支撑尾）。"""
     point_set = build_ao_co_moving_point_set(
         np.full(positions.shape[0], radius),
         radial_order=radial_order,
@@ -232,13 +232,16 @@ def _becke_weights(
     )
     points = co_moving_points(point_set, positions)
     lattice = np.eye(3) * cell
-    p = calc_becke_partition(points, positions, lattice, image_shell=IMAGE_SHELL)
+    weights = calc_co_moving_quadrature_weights(
+        point_set, positions, lattice=lattice, image_shell=IMAGE_SHELL, s=s
+    )
     if check_convergence:
-        p_next = calc_becke_partition(points, positions, lattice, image_shell=IMAGE_SHELL + 1)
-        drift = float(np.max(np.abs(p - p_next)))
+        weights_next = calc_co_moving_quadrature_weights(
+            point_set, positions, lattice=lattice, image_shell=IMAGE_SHELL + 1, s=s
+        )
+        drift = float(np.max(np.abs(weights - weights_next)))
         print(f"BECKE_SHELL_{IMAGE_SHELL}_TO_{IMAGE_SHELL+1} {drift:.6e}")
         assert drift < 1e-11
-    weights = point_set.base_weights * p[np.arange(p.shape[0]), point_set.center_of_point]
     return points, weights
 
 
