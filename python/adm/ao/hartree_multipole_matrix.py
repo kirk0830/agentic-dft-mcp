@@ -286,9 +286,9 @@ def calc_hartree_chain_force(
     ``dn_dtau`` ``(npts, natom, 3)`` 为逐原子位置偏导 ``∂n(r_g)/∂τ_a``（Bohr⁻⁴，
     **不是**总空间梯度 ``∇_r n``；仅单原子球或刚体平移时等价，多原子下由调用方用固定
     ``d_blocks`` 扰动 ``positions[a]`` 或解析 ``∂n/∂τ`` 获取）。公式严格
-    ``-np.einsum("g,agk->ak", w*v, dn)``，**不乘 1/2**（自伴性
-    ``0.5(∫ V_H ∂n + ∫ n ∂V_H) = ∫ V_H ∂n``）。与 :func:`calc_hartree_chain_energy`
-    在同一点权下中心差分符号配对。
+    ``-np.einsum("g,gak->ak", w*v, dn_dtau)``（布局 ``(npts, natom, 3)``），
+    **不乘 1/2**（自伴性 ``0.5(∫ V_H ∂n + ∫ n ∂V_H) = ∫ V_H ∂n``）。
+    与 :func:`calc_hartree_chain_energy` 在同一点权下中心差分符号配对。
     """
     weights = np.asarray(point_weights, dtype=np.float64)
     potential = np.asarray(v_h_values, dtype=np.float64)
@@ -307,6 +307,5 @@ def calc_hartree_chain_force(
         raise ValueError(
             "point_weights / v_h_values 须为 (npts,)，dn_dtau 须为 (npts, natom, 3)，且全部有限"
         )
-    # 入参布局 (npts, natom, 3) 转置到 einsum 契约 (natom, npts, 3)；无 1/2、负号保留。
-    transposed = np.ascontiguousarray(np.transpose(derivative, (1, 0, 2)))
-    return -np.einsum("g,agk->ak", weights * potential, transposed)
+    # 无 1/2、负号保留；直接按入参布局 (npts, natom, 3) 收缩，省一次转置拷贝。
+    return -np.einsum("g,gak->ak", weights * potential, derivative)

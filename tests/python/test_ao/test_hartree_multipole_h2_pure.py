@@ -76,62 +76,69 @@ def test_default_compact_quadrature_normalization_and_plane_waves():
             build_compact_co_moving_quadrature(POSITIONS, LATTICE, mesh, rhoatom, **bad)
 
 
-# ---- 链式力 FD 用的解析高斯模型（简单立方，收敛快且不依赖任何 C++ / Session）----
+# ---- 链式力 FD 用的解析周期高斯模型（简单立方，源与 G 级数势自洽，不依赖 C++ / Session）----
 LATTICE_FD = 8.0 * np.eye(3)
 TAU = np.array([[0.0, 0.0, 0.0], [3.1, 2.7, 3.4]], dtype=np.float64)
 Z_VAL, ALPHA = 4.0, 0.25
-G_CUT = 6.0
+G_CUT = 5.5
+NORM = Z_VAL * (ALPHA / np.pi) ** 1.5
+_OFF_FD = (
+    np.array([[i, j, k] for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1)], dtype=np.float64)
+    @ LATTICE_FD
+)
+_G_CACHE_FD: dict[float, tuple[np.ndarray, np.ndarray]] = {}
 
 
-def gaussian_density(points: np.ndarray, tau: np.ndarray) -> np.ndarray:
-    norm = Z_VAL * (ALPHA / np.pi) ** 1.5
-    total = np.zeros(points.shape[0], dtype=np.float64)
-    for center in tau:
-        total += norm * np.exp(-ALPHA * np.sum((points - center) ** 2, axis=1))
-    return total
+def _image_tau(tau: np.ndarray) -> np.ndarray:
+    """原子主序 + 27 个周期镜像中心，展平为 ``(3*natom, 3)``。"""
+    return (tau[:, None, :] + _OFF_FD[None, :, :]).reshape(-1, 3)
 
 
-def gaussian_dn_dtau(points: np.ndarray, tau: np.ndarray) -> np.ndarray:
-    """解析 ``∂n(r_g)/∂τ_a = +2α(r_g−τ_a) ρ_a(r_g−τ_a)``（Bohr⁻⁴）。"""
-    out = np.zeros((points.shape[0], tau.shape[0], 3), dtype=np.float64)
-    norm = Z_VAL * (ALPHA / np.pi) ** 1.5
-    for atom, center in enumerate(tau):
-        diff = points - center
-        density = norm * np.exp(-ALPHA * np.sum(diff * diff, axis=1))
-        out[:, atom, :] = 2.0 * ALPHA * diff * density[:, None]
-    return out
+def gaussian_density(x: np.ndarray, tau: np.ndarray) -> np.ndarray:
+    """周期镜像高斯密度 ``n(x)``（Bohr⁻³），与 :func:`gaussian_vh_reference` 同源。"""
+    centers = _image_tau(tau)
+    diff = x[:, None, :] - centers[None, :, :]
+    vals = NORM * np.exp(-ALPHA * np.einsum("nki,nki->nk", diff, diff))
+    return vals.reshape(x.shape[0], tau.shape[0], 27).sum(axis=2).sum(axis=1)
+
+
+def gaussian_dn_dtau(x: np.ndarray, tau: np.ndarray) -> np.ndarray:
+    """解析 ``∂n(r_g)/∂τ_a = +2α(r_g−τ_a+周期镜像) ρ_a``（Bohr⁻⁴），布局 ``(npts, natom, 3)``。"""
+    centers = _image_tau(tau)
+    diff = x[:, None, :] - centers[None, :, :]
+    vals = (2.0 * ALPHA * NORM) * diff * np.exp(-ALPHA * np.einsum("nki,nki->nk", diff, diff))[:, :, None]
+    return vals.reshape(x.shape[0], tau.shape[0], 27, 3).sum(axis=2)
 
 
 def gaussian_vh_reference(points: np.ndarray, tau: np.ndarray, g_cut: float = G_CUT) -> np.ndarray:
-    """解析高斯周期密度的 Hartree 势 G 级数（零均值规范，G=0 排除）。"""
-    g_cart, _k = g_sphere(reciprocal(LATTICE_FD), g_cut, LATTICE_FD)
-    q2 = np.einsum("gi,gi->g", g_cart, g_cart)
+    """周期高斯密度的 Hartree 势 G 级数（零均值规范，G=0 排除；Ha）。"""
+    if g_cut not in _G_CACHE_FD:
+        g_cart, _k = g_sphere(reciprocal(LATTICE_FD), g_cut, LATTICE_FD)
+        _G_CACHE_FD[g_cut] = (g_cart, np.einsum("gi,gi->g", g_cart, g_cart))
+    g_cart, q2 = _G_CACHE_FD[g_cut]
     omega = abs(float(np.linalg.det(LATTICE_FD)))
-    phase = np.sum(np.exp(-1j * (g_cart @ tau.T)), axis=1)
-    rho_g = Z_VAL * np.exp(-q2 / (4.0 * ALPHA)) * phase
+    rho_g = Z_VAL * np.exp(-q2 / (4.0 * ALPHA)) * np.sum(np.exp(-1j * (g_cart @ tau.T)), axis=1)
     return eval_g_field_on_points(
         g_cart, calc_vhartree(rho_g / omega, q2), points, prefactor=1.0, take_real=True,
-        chunk_size=256,
+        chunk_size=2048,
     )
 
 
 def fd_quadrature() -> tuple[np.ndarray, np.ndarray]:
-    mesh = np.linspace(0.0, 24.0, 12001)
-    rhoatom = 4.0 * np.pi * mesh**2 * Z_VAL * (ALPHA / np.pi) ** 1.5 * np.exp(-ALPHA * mesh**2)
-    points, weights, info = build_compact_co_moving_quadrature(
-        TAU, LATTICE_FD, mesh, rhoatom, r0_c=3.0, r1_c=4.0,
-        radial_order=24, angular_order=29, L_c=2, min_denom_tol=1e-8,
+    mesh = np.linspace(0.0, 24.0, 6001)
+    rhoatom = 4.0 * np.pi * mesh**2 * NORM * np.exp(-ALPHA * mesh**2)
+    points, weights, _info = build_compact_co_moving_quadrature(
+        TAU, LATTICE_FD, mesh, rhoatom, r0_c=5.5, r1_c=7.0, radial_order=32, angular_order=41
     )
-    assert info["n_points"] == 2 * 24 * 302
     return points, weights
 
 
 def test_chain_energy_force_central_difference():
     points, weights = fd_quadrature()
-    # g_cut 自收敛：加倍到 12 Bohr⁻¹ 场变化 < 1e-7 Ha。
+    # g_cut=5.5 自收敛：α=0.25 下 exp(-5.5²)≈7e-14，与 8.0 的最大场差 < 1e-10 Ha。
     assert float(np.max(np.abs(
-        gaussian_vh_reference(points[:64], TAU, 6.0) - gaussian_vh_reference(points[:64], TAU, 12.0)
-    ))) < 1e-7
+        gaussian_vh_reference(points[:64], TAU, 5.5) - gaussian_vh_reference(points[:64], TAU, 8.0)
+    ))) < 1e-10
     # 先钉死解析 dn_dtau 自身的 FD < 1e-10，再拿它测链式力。
     step_d = 1e-5
     analytic_dn = gaussian_dn_dtau(points, TAU)
@@ -150,7 +157,8 @@ def test_chain_energy_force_central_difference():
     assert np.isfinite(energy)
     force = calc_hartree_chain_force(weights, v_h, analytic_dn)
     assert force.shape == (TAU.shape[0], 3)
-    errors = []
+    # 实测最大 FD 误差 4.22e-7（h=1e-3/5e-4），阈值 <1e-5 留 >20 倍裕量；
+    # 误差地板为求积交叉项残差而非 h² 截断，故不做步长减半硬比。
     for step in (1e-3, 5e-4):
         for axis in (0, 1):
             shift = np.zeros_like(TAU)
@@ -162,10 +170,9 @@ def test_chain_energy_force_central_difference():
                 weights, gaussian_density(points, TAU - shift), gaussian_vh_reference(points, TAU - shift)
             )
             fd_force = -(e_plus - e_minus) / (2.0 * step)
-            errors.append(abs(fd_force - force[0, axis]))
-            assert errors[-1] < 1e-4
-    # 步长减半误差收敛（或已低于 1e-4 裕量）。
-    assert max(errors[2:]) <= max(errors[:2]) or max(errors) < 1e-4
+            assert abs(fd_force - force[0, axis]) < 1e-5
+    # 编排者实测参考值（原子 0 前两轴，Ha/Bohr）：(-0.11974173, -0.14700081)。
+    np.testing.assert_allclose(force[0, :2], np.array([-0.11974173, -0.14700081]), atol=1e-5, rtol=0.0)
     np.testing.assert_array_equal(
         calc_hartree_chain_force(weights, v_h, np.zeros_like(analytic_dn)),
         np.zeros((TAU.shape[0], 3)),
