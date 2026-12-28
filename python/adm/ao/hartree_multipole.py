@@ -545,3 +545,13 @@ def eval_hartree_multipole_on_points(
         "method": METHOD,
         "descriptor": hartree_multipole_descriptor(session),
     }
+
+
+# H2 薄组合与链式能量/力原语（实现在独立模块，避免本文件超 500 代码行）。
+from .hartree_multipole_matrix import (  # noqa: E402
+    assemble_hartree_multipole_blocks,
+    assemble_hartree_multipole_k_blocks,
+    build_compact_co_moving_quadrature,
+    calc_hartree_chain_energy,
+    calc_hartree_chain_force,
+)

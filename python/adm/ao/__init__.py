@@ -136,6 +136,13 @@ from .hartree_multipole import (
     eval_hartree_multipole_on_points,
     init_hartree_multipole,
 )
+from .hartree_multipole_matrix import (
+    assemble_hartree_multipole_blocks,
+    assemble_hartree_multipole_k_blocks,
+    build_compact_co_moving_quadrature,
+    calc_hartree_chain_energy,
+    calc_hartree_chain_force,
+)
 from .vloc import (
     assemble_vloc_k_blocks,
     assemble_vloc_matrix_blocks,
@@ -223,6 +230,11 @@ __all__ = [
     "eval_vloc_on_points",
     "eval_hartree_multipole_on_points",
     "init_hartree_multipole",
+    "build_compact_co_moving_quadrature",
+    "assemble_hartree_multipole_blocks",
+    "assemble_hartree_multipole_k_blocks",
+    "calc_hartree_chain_energy",
+    "calc_hartree_chain_force",
     "assemble_vloc_matrix_blocks",
     "assemble_vloc_k_blocks",
 ]
