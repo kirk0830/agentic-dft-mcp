@@ -34,7 +34,8 @@ pybind11_add_module(_core
   binding_context.cpp
   binding_kernels.cpp
   binding_generic.cpp
-  math.cpp)
+  math.cpp
+  hartree_multipole.cpp)
 target_link_libraries(_core PRIVATE adm_kernel::adm_kernel)
 target_include_directories(_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(_core PRIVATE -Wall -Wextra -Wpedantic -Werror)

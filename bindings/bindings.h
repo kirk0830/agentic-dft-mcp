@@ -23,5 +23,7 @@ void expose_pwproj(pybind11::module_& scope);
 void expose_math(pybind11::module_& scope);
 // wave-39/W6-3a：去算符语义通用二次型收缩与 G 空间形式因子力/能原语。
 void expose_generic(pybind11::module_& scope);
+// ADR-0089 增补 B1：Hartree 多极短程求值热点核（free function，无驻留状态）。
+void expose_hartree_multipole(pybind11::module_& scope);
 
 } // namespace adm::binding

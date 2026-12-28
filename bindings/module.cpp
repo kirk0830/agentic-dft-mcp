@@ -35,4 +35,5 @@ PYBIND11_MODULE(_core, scope) {
     adm::binding::expose_binding(binding);
     adm::binding::expose_math(spline);
     adm::binding::expose_generic(binding);
+    adm::binding::expose_hartree_multipole(binding);
 }
