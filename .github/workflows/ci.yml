@@ -119,6 +119,7 @@ jobs:
       #                           **不是挂到超时**（旧注释勘误，任务卡 23a 核实）
       #    以下文件虽无目录级 _core 硬依赖，但用例执行期访问 adm._core 绑定（按模块分类）：
       #      test_ao/test_potential.py / test_ao/test_potential_loop.py /
+      #   · test_hartree_multipole_h1.py 模块级 import adm.session / adm._core（C++ 短程核绑定），故整文件 ignore。
       #      test_periodic_grid.py / test_quadrature.py   adm.pw / adm.parallel（求积、周期网格插值）
       #      test_bindings_spectral_sum.py                adm.pw 绑定（spectral_sum）
       #      test_atom_box.py / test_spline.py            adm.math.spline（CubicSpline1D/3D 走 _core.spline）
@@ -154,6 +155,8 @@ jobs:
             --ignore=tests/python/test_mpi_session \
             --ignore=tests/python/test_ao/test_potential.py \
             --ignore=tests/python/test_ao/test_potential_loop.py \
+            --ignore=tests/python/test_ao/test_hartree_multipole_h1.py \
+            --ignore=tests/python/test_ao/test_hartree_multipole_kernel.py \
             --ignore=tests/python/test_atom_box.py \
             --ignore=tests/python/test_bindings_spectral_sum.py \
             --ignore=tests/python/test_box_energy.py \

@@ -38,6 +38,12 @@ from ._generic_contraction import (
     quadratic_form_contract,
     quadratic_form_value,
 )
+from ._hartree_multipole import (
+    hartree_multipole_build_count,
+    hartree_multipole_descriptor,
+    inspect_hartree_multipole,
+    push_hartree_multipole,
+)
 from ._layout import density_g_rows, density_rows, gather_rows, scatter_rows, wave_rows
 from ._point_stencil import (
     build_point_stencil,
@@ -118,6 +124,10 @@ __all__ = [
     "estimate_nbands",
     "fill_forces_staging",
     "gather_rows",
+    "hartree_multipole_build_count",
+    "hartree_multipole_descriptor",
+    "inspect_hartree_multipole",
+    "push_hartree_multipole",
     "generate_gbas_k",
     "init_box_cache",
     "init_box_fft",

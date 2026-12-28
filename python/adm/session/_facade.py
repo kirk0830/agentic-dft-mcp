@@ -40,6 +40,7 @@ from . import _layout, _stress
 from ._box_cache import BoxCacheOps
 from ._box_coupling import BoxCouplingOps
 from ._box_fft import BoxFftOps
+from ._hartree_multipole import HartreeMultipoleOps
 from ._box_spectral import BoxSpectralOps
 from ._boxes import BoxOps
 from ._forces_box import ForcesOps
@@ -65,6 +66,7 @@ class Session(
     BoxSpectralOps,
     PsinkrOps,
     VlocLrOps,
+    HartreeMultipoleOps,
 ):
     """backend-agnostic SCF 原语 facade（组合委托，见模块 docstring）。
 

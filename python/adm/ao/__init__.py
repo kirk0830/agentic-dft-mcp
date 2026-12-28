@@ -132,6 +132,10 @@ from .point_quadrature import (
     eval_ao_density_on_points,
     integrate_field_matrix_blocks,
 )
+from .hartree_multipole import (
+    eval_hartree_multipole_on_points,
+    init_hartree_multipole,
+)
 from .vloc import (
     assemble_vloc_k_blocks,
     assemble_vloc_matrix_blocks,
@@ -217,6 +221,8 @@ __all__ = [
     "eval_ao_density_on_points",
     "integrate_field_matrix_blocks",
     "eval_vloc_on_points",
+    "eval_hartree_multipole_on_points",
+    "init_hartree_multipole",
     "assemble_vloc_matrix_blocks",
     "assemble_vloc_k_blocks",
 ]

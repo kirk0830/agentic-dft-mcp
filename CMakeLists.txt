@@ -125,6 +125,7 @@ add_library(adm_kernel
   src/scf/bessel.cpp
   src/scf/kb.cpp
   src/scf/spherical_harmonic.cpp
+  src/scf/hartree_multipole.cpp
   src/scf/pwproj.cpp
   src/scf/linear_algebra.cpp
   src/scf/dense_matrix.cpp
